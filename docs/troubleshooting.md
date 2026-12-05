@@ -18,6 +18,16 @@ Both `CONFIG_BUCKET` and `CADDYGEE_AUDIENCE` must be present. If missing, update
 
 ---
 
+## Routes using `verify_api_key` return 503
+
+The body is `{"fault":{"faultstring":"API key enforcement unavailable",...}}` for every request, with or without a key.
+
+**Cause:** Caddy has no Firestore app configured, so `verify_api_key` fails closed. On a deployed caddygee this means `FIRESTORE_PROJECT_ID` isn't set on the service.
+
+**Check:** Caddy logs `verify_api_key: Firestore not configured — fail-closed` when it loads the route, and `verify_api_key: Firestore enforcement enabled` once it's fixed. Set `FIRESTORE_PROJECT_ID` to the project holding the `api_keys`, `apps` and `api_products` collections, and make sure the caddygee service account has `roles/datastore.user` there. The new revision rebuilds the Caddyfile on cold start.
+
+---
+
 ## `/deploy` returns 401 Unauthorized
 
 **Cause:** The OIDC token is missing, expired, or has the wrong audience.

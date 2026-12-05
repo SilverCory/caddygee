@@ -3,13 +3,14 @@ package transpiler
 import (
 	"encoding/json"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 )
 
 var defaultTrustedProxies = []string{"130.211.0.0/22", "35.191.0.0/16"}
 
-func cloudRunGlobalBlock(adminAddr string, trustedProxies []string, logLevel string) string {
+func cloudRunGlobalBlock(adminAddr string, trustedProxies []string, logLevel, firestoreProjectID string) string {
 	if adminAddr == "" {
 		adminAddr = "localhost:2019"
 	}
@@ -18,6 +19,10 @@ func cloudRunGlobalBlock(adminAddr string, trustedProxies []string, logLevel str
 	}
 	if logLevel == "" {
 		logLevel = "INFO"
+	}
+	firestoreBlock := ""
+	if validProjectID.MatchString(firestoreProjectID) {
+		firestoreBlock = fmt.Sprintf("\tfirestore_app {\n\t\tproject_id %s\n\t}\n", firestoreProjectID)
 	}
 	return fmt.Sprintf("{"+`
 	admin %s
@@ -30,9 +35,13 @@ func cloudRunGlobalBlock(adminAddr string, trustedProxies []string, logLevel str
 		format json
 		level %s
 	}
+%s}
+`, adminAddr, strings.Join(trustedProxies, " "), logLevel, firestoreBlock)
 }
-`, adminAddr, strings.Join(trustedProxies, " "), logLevel)
-}
+
+// validProjectID matches a bare GCP project ID. The value is interpolated into
+// the Caddyfile, so anything else must never reach it.
+var validProjectID = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
 
 const cloudRunServerDirectives = `
 	log {
@@ -68,7 +77,7 @@ func EmitCaddyfile(cfg *CaddyConfig, opts Options) (string, error) {
 	}
 
 	if opts.CloudRun {
-		b.WriteString(cloudRunGlobalBlock(opts.AdminAddress, opts.TrustedProxies, opts.LogLevel))
+		b.WriteString(cloudRunGlobalBlock(opts.AdminAddress, opts.TrustedProxies, opts.LogLevel, opts.FirestoreProjectID))
 	}
 
 	// M4: Sort server keys for deterministic output.

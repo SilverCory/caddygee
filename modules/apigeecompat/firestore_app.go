@@ -7,12 +7,47 @@ import (
 
 	"cloud.google.com/go/firestore"
 	"github.com/caddyserver/caddy/v2"
+	"github.com/caddyserver/caddy/v2/caddyconfig"
+	"github.com/caddyserver/caddy/v2/caddyconfig/caddyfile"
+	"github.com/caddyserver/caddy/v2/caddyconfig/httpcaddyfile"
 	"go.uber.org/zap"
 	"google.golang.org/api/option"
 )
 
 func init() {
 	caddy.RegisterModule(FirestoreApp{})
+	httpcaddyfile.RegisterGlobalOption("firestore_app", parseFirestoreAppGlobal)
+}
+
+// parseFirestoreAppGlobal handles the `firestore_app { ... }` global option.
+// Caddy only inserts a global option into the config when it returns an
+// httpcaddyfile.App, so the module is serialised under apps.firestore.
+func parseFirestoreAppGlobal(d *caddyfile.Dispenser, _ any) (any, error) {
+	d.Next() // consume option name
+	var app FirestoreApp
+	for d.NextBlock(0) {
+		switch d.Val() {
+		case "project_id":
+			if !d.NextArg() {
+				return nil, d.ArgErr()
+			}
+			app.ProjectID = d.Val()
+		case "database_id":
+			if !d.NextArg() {
+				return nil, d.ArgErr()
+			}
+			app.DatabaseID = d.Val()
+		default:
+			return nil, d.Errf("unrecognised subdirective %q", d.Val())
+		}
+	}
+	if app.ProjectID == "" {
+		return nil, d.Err("firestore_app: project_id is required")
+	}
+	return httpcaddyfile.App{
+		Name:  "firestore",
+		Value: caddyconfig.JSON(app, nil),
+	}, nil
 }
 
 // FirestoreApp is a Caddy app module that provides a shared Firestore client

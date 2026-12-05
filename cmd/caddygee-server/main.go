@@ -488,11 +488,12 @@ func (s *deployServer) buildMergedCaddyfile(ctx context.Context, projectID, serv
 	}
 
 	return transpiler.MergeFragments(tmpDir, transpiler.Options{
-		CloudRun:       true,
-		ListenAddress:  s.listenAddr,
-		TrustedProxies: s.trustedProxies,
-		AdminAddress:   s.adminAddr,
-		LogLevel:       os.Getenv("CADDY_LOG_LEVEL"),
+		CloudRun:           true,
+		ListenAddress:      s.listenAddr,
+		TrustedProxies:     s.trustedProxies,
+		AdminAddress:       s.adminAddr,
+		LogLevel:           os.Getenv("CADDY_LOG_LEVEL"),
+		FirestoreProjectID: os.Getenv("FIRESTORE_PROJECT_ID"),
 	})
 }
 
@@ -520,10 +521,11 @@ func (s *deployServer) buildAndWriteCaddyfile(ctx context.Context) error {
 	}
 
 	merged, err := transpiler.MergeFragments(tmpDir, transpiler.Options{
-		CloudRun:      true,
-		ListenAddress: s.listenAddr,
-		AdminAddress:  s.adminAddr,
-		LogLevel:      os.Getenv("CADDY_LOG_LEVEL"),
+		CloudRun:           true,
+		ListenAddress:      s.listenAddr,
+		AdminAddress:       s.adminAddr,
+		LogLevel:           os.Getenv("CADDY_LOG_LEVEL"),
+		FirestoreProjectID: os.Getenv("FIRESTORE_PROJECT_ID"),
 	})
 	if err != nil {
 		return err
