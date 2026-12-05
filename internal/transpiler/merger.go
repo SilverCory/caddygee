@@ -22,7 +22,7 @@ func MergeFragments(dir string, opts Options) (string, error) {
 	var b strings.Builder
 
 	if opts.CloudRun {
-		b.WriteString(cloudRunGlobalBlock(opts.AdminAddress, opts.TrustedProxies, opts.LogLevel))
+		b.WriteString(cloudRunGlobalBlock(opts.AdminAddress, opts.TrustedProxies, opts.LogLevel, opts.FirestoreProjectID))
 	}
 
 	addr := opts.ListenAddress

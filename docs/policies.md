@@ -18,21 +18,40 @@ Enable by adding `firestore_app` to your Caddyfile global options block:
 }
 ```
 
+`project_id` is required; `database_id` defaults to `(default)`. On a deployed
+caddygee, set `FIRESTORE_PROJECT_ID` instead and caddygee-server adds this block
+to the merged Caddyfile.
+
 When `firestore_app` is configured:
 
 | Directive | Behaviour without Firestore | Behaviour with Firestore |
 |-----------|-----------------------------|--------------------------|
-| `verify_api_key` | Passthrough (logs warning) | Enforces — looks up key in `api_keys` collection |
+| `verify_api_key` | Fail-closed (503), or pass through with `passthrough` | Enforces — resolves key → app → product |
 | `quota` | In-memory per-process counter | Distributed atomic counter in `quotas` collection |
 | `kvm` | Static baked-in values only | Fetches live values from `kvm` collection with TTL cache |
 
 ### Firestore data model
 
-**`api_keys/{sha256(key)}`** — one document per API key (key is SHA-256 hashed):
+**`api_keys/{sha256(key)}`** — one document per API key (key is SHA-256 hashed), pointing at its app:
+```json
+{ "app_id": "a1b2c3d4e5f60708", "enabled": true }
+```
+
+**`apps/{app_id}`** — the developer app; `status` must be `"approved"`:
 ```json
 {
-    "enabled":        true,
-    "app_id":         "my-service",
+    "name":         "my-app",
+    "developer_id": "jane-example-com",
+    "status":       "approved",
+    "product_ids":  ["my-product"]
+}
+```
+
+**`api_products/{product_id}`** — the request path must start with one of `base_paths` (empty matches any path):
+```json
+{
+    "name":           "my-product",
+    "base_paths":     ["/"],
     "quota_limit":    200,
     "quota_interval": 1,
     "quota_timeunit": "minute"
@@ -364,23 +383,34 @@ cors {
 **File:** `modules/apigeecompat/verify_api_key.go`
 **Apigee equivalent:** `VerifyAPIKey` policy
 
-Validates an API key against Firestore when `firestore_app` is configured.
-Without Firestore, falls back to passthrough mode (logs a warning, does not block).
+Validates an API key against Firestore when `firestore_app` is configured. The
+key is SHA-256 hashed, then resolved key → app → product (see
+[Firestore data model](#firestore-data-model)): the key must be enabled, its app
+approved, and one of the app's products must cover the request path.
 
-The API key is SHA-256 hashed before use as a Firestore document ID. On success,
-writes quota metadata into flow variables for downstream `quota`:
+Without Firestore the policy is fail-closed and returns `503`. Set `passthrough`
+to let requests through unchecked instead.
+
+On success, writes flow variables for downstream policies such as `quota`:
 
 - `verifyapikey.<policy_name>.app_id`
+- `verifyapikey.<policy_name>.app_name`
+- `verifyapikey.<policy_name>.developer_id`
+- `verifyapikey.<policy_name>.developer.app.name`
+- `verifyapikey.<policy_name>.apiproduct.name`
 - `verifyapikey.<policy_name>.apiproduct.developer.quota.limit`
-- `verifyapikey.<policy_name>.apiproduct.developer.quota.interval`
+- `verifyapikey.<policy_name>.apiproduct.developer.quota.interval` (seconds)
 - `verifyapikey.<policy_name>.apiproduct.developer.quota.timeunit`
 
-On failure, returns `401 Unauthorized`.
+On failure, returns `401` with an Apigee-style fault: `oauth.v2.MissingAPIKey`
+when no key is sent, `oauth.v2.InvalidAPIKey` otherwise.
+
+The path checked against `base_paths` is the path at the point the policy runs,
+so it reflects any earlier `uri` rewrite in the route.
 
 ```caddyfile
-# TODO: verify_api_key not enforced — passthrough mode
 verify_api_key {
-    api_key_ref request.header.authorization
+    api_key_ref request.header.x-api-key
     policy_name VA-ValidateServiceKeys
 }
 ```
@@ -389,12 +419,8 @@ verify_api_key {
 |---|---|
 | `api_key_ref <string>` | Apigee variable reference for where the key is read from |
 | `policy_name <string>` | Namespaces flow variables set on success (default: `VerifyAPIKey`) |
-| `collection <string>` | Firestore collection name (default: `api_keys`) |
-
-Firestore document (`api_keys/{sha256(key)}`):
-```json
-{ "enabled": true, "app_id": "my-app", "quota_limit": 200, "quota_interval": 1, "quota_timeunit": "minute" }
-```
+| `collection <string>` | Firestore collection for the key index (default: `api_keys`) |
+| `passthrough` | Allow requests through when Firestore is not configured (default: fail-closed 503) |
 
 ---
 

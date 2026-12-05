@@ -284,6 +284,55 @@ func TestPolicy_VerifyAPIKey_Passthrough(t *testing.T) {
 	}
 }
 
+// TestPolicy_VerifyAPIKey_FirestoreProjectID verifies that setting
+// FIRESTORE_PROJECT_ID on caddygee-server puts a firestore_app block into the
+// merged Caddyfile, so verify_api_key enforces keys instead of failing closed.
+//
+// FIRESTORE_EMULATOR_HOST points at an unused port so the Firestore client
+// starts without credentials. No Firestore call is made: a request with no key
+// is rejected before any lookup.
+func TestPolicy_VerifyAPIKey_FirestoreProjectID(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+
+	gw := startGatewayWithOpts(t, "test", []string{
+		"FIRESTORE_PROJECT_ID=test-project",
+		"FIRESTORE_EMULATOR_HOST=127.0.0.1:1",
+	})
+	gw.DeployFragment("verify-api-key-firestore", fmt.Sprintf(`
+	route /test/verify-api-key-firestore/* {
+		flow_state
+		verify_api_key {
+			api_key_ref request.header.x-api-key
+		}
+		reverse_proxy %s
+	}`, upstream.URL))
+
+	// The running Caddy config must carry the Firestore app.
+	adminResp, err := http.Get("http://localhost:" + gw.adminPort + "/config/apps/firestore")
+	if err != nil {
+		t.Fatalf("GET admin /config/apps/firestore: %v", err)
+	}
+	defer adminResp.Body.Close()
+	adminBody, _ := io.ReadAll(adminResp.Body)
+	if !strings.Contains(string(adminBody), `"project_id":"test-project"`) {
+		t.Fatalf("apps.firestore not in running config: %s", adminBody)
+	}
+
+	// With Firestore configured, a missing key is a 401, not the fail-closed 503.
+	resp := gw.GET("/test/verify-api-key-firestore/")
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if resp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 (Firestore configured, no key), got %d: %s", resp.StatusCode, body)
+	}
+	if !strings.Contains(string(body), "MissingAPIKey") {
+		t.Fatalf("expected MissingAPIKey fault, got: %s", body)
+	}
+}
+
 // TestPolicy_KVM verifies that KVM static entries are written into flow state
 // and are accessible to downstream policies. The bundle: LoadConfig sets
 // backend.name = "test-backend" via KVM, then ForwardBackendName forwards it
