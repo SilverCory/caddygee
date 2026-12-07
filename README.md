@@ -304,3 +304,7 @@ caddygee/
 ├── Makefile
 └── go.mod
 ```
+
+## License
+
+[WTFPL v2](LICENSE).
