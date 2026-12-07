@@ -10,7 +10,8 @@ import (
 
 var defaultTrustedProxies = []string{"130.211.0.0/22", "35.191.0.0/16"}
 
-func cloudRunGlobalBlock(adminAddr string, trustedProxies []string, logLevel, firestoreProjectID string) string {
+func cloudRunGlobalBlock(opts Options) string {
+	adminAddr, trustedProxies, logLevel := opts.AdminAddress, opts.TrustedProxies, opts.LogLevel
 	if adminAddr == "" {
 		adminAddr = "localhost:2019"
 	}
@@ -21,8 +22,12 @@ func cloudRunGlobalBlock(adminAddr string, trustedProxies []string, logLevel, fi
 		logLevel = "INFO"
 	}
 	firestoreBlock := ""
-	if validProjectID.MatchString(firestoreProjectID) {
-		firestoreBlock = fmt.Sprintf("\tfirestore_app {\n\t\tproject_id %s\n\t}\n", firestoreProjectID)
+	if ValidFirestoreProjectID(opts.FirestoreProjectID) {
+		firestoreBlock = "\tfirestore_app {\n\t\tproject_id " + opts.FirestoreProjectID + "\n"
+		if ValidFirestoreDatabaseID(opts.FirestoreDatabaseID) {
+			firestoreBlock += "\t\tdatabase_id " + opts.FirestoreDatabaseID + "\n"
+		}
+		firestoreBlock += "\t}\n"
 	}
 	return fmt.Sprintf("{"+`
 	admin %s
@@ -42,6 +47,15 @@ func cloudRunGlobalBlock(adminAddr string, trustedProxies []string, logLevel, fi
 // validProjectID matches a bare GCP project ID. The value is interpolated into
 // the Caddyfile, so anything else must never reach it.
 var validProjectID = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
+
+// validDatabaseID matches a Firestore database ID other than "(default)", which is omitted.
+var validDatabaseID = regexp.MustCompile(`^[a-z][a-z0-9-]{2,61}[a-z0-9]$`)
+
+// ValidFirestoreProjectID reports whether id will be emitted into the firestore_app block.
+func ValidFirestoreProjectID(id string) bool { return validProjectID.MatchString(id) }
+
+// ValidFirestoreDatabaseID reports whether id will be emitted as database_id.
+func ValidFirestoreDatabaseID(id string) bool { return validDatabaseID.MatchString(id) }
 
 const cloudRunServerDirectives = `
 	log {
@@ -77,7 +91,7 @@ func EmitCaddyfile(cfg *CaddyConfig, opts Options) (string, error) {
 	}
 
 	if opts.CloudRun {
-		b.WriteString(cloudRunGlobalBlock(opts.AdminAddress, opts.TrustedProxies, opts.LogLevel, opts.FirestoreProjectID))
+		b.WriteString(cloudRunGlobalBlock(opts))
 	}
 
 	// M4: Sort server keys for deterministic output.

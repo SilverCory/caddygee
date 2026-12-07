@@ -22,9 +22,9 @@ Both `CONFIG_BUCKET` and `CADDYGEE_AUDIENCE` must be present. If missing, update
 
 The body is `{"fault":{"faultstring":"API key enforcement unavailable",...}}` for every request, with or without a key.
 
-**Cause:** Caddy has no Firestore app configured, so `verify_api_key` fails closed. On a deployed caddygee this means `FIRESTORE_PROJECT_ID` isn't set on the service.
+**Cause:** Caddy has no Firestore app configured, so `verify_api_key` fails closed. On a deployed caddygee this means caddygee-server couldn't resolve a project: `FIRESTORE_PROJECT_ID` is unset or invalid and the metadata server didn't answer. Its startup log says `firestore_app omitted`.
 
-**Check:** Caddy logs `verify_api_key: Firestore not configured — fail-closed` when it loads the route, and `verify_api_key: Firestore enforcement enabled` once it's fixed. Set `FIRESTORE_PROJECT_ID` to the project holding the `api_keys`, `apps` and `api_products` collections, and make sure the caddygee service account has `roles/datastore.user` there. The new revision rebuilds the Caddyfile on cold start.
+**Check:** Caddy logs `verify_api_key: Firestore not configured — fail-closed` when it loads the route, and `verify_api_key: Firestore enforcement enabled` once it's fixed. Set `FIRESTORE_PROJECT_ID` to the project holding the `api_keys`, `apps` and `api_products` collections, and make sure the caddygee service account has `roles/datastore.user` there. The new revision rebuilds the Caddyfile on cold start. Don't patch the live config through the admin API or `/load`: the next cold start or `/deploy` overwrites it.
 
 ---
 

@@ -149,7 +149,8 @@ The caller's service account must have `roles/run.invoker` on the caddygee Cloud
 | `DEBUG_SIGNING_KEY` | — | If set, enables HMAC-signed debug tokens; issue tokens via `POST /debug-token` on the deploy server |
 | `DEBUG_ALLOWED_EMAIL` | — | Optional: if set, only this OIDC email may call `/debug-token` and `/debug-token/revoke` |
 | `DEBUG_BLOCKLIST` | — | Comma-separated token IDs to revoke at startup (env-var fallback when Firestore is not configured) |
-| `FIRESTORE_PROJECT_ID` | — | If set, the merged Caddyfile gets a `firestore_app` global option for this project, so `verify_api_key`, `quota` and `kvm` use Firestore. Must be a bare GCP project ID; any other value is ignored. See [Firestore Integration](#firestore-integration) |
+| `FIRESTORE_PROJECT_ID` | Detected from metadata server | Project for the `firestore_app` global option in the merged Caddyfile, so `verify_api_key`, `quota` and `kvm` use Firestore. Must be a bare GCP project ID; any other value is ignored with a warning. See [Firestore Integration](#firestore-integration) |
+| `FIRESTORE_DATABASE_ID` | `(default)` | Firestore database for `firestore_app` |
 
 > **Note:** Cloud Run automatically injects `PORT` — do not set it manually. Caddy listens on `LISTEN_ADDRESS` (`:8080`), not `PORT`.
 
@@ -187,7 +188,7 @@ Several modules use Cloud Firestore for distributed state. Enable it with the `f
 }
 ```
 
-On a deployed caddygee you don't write this block yourself. Set `FIRESTORE_PROJECT_ID` on the service and caddygee-server adds it to the merged Caddyfile on cold start and on every `/deploy`. The caddygee service account needs `roles/datastore.user` on that project.
+On a deployed caddygee you don't write this block yourself. caddygee-server adds it to the merged Caddyfile on cold start and on every `/deploy`. It uses `FIRESTORE_PROJECT_ID`, or the project detected from the Cloud Run metadata server when that is unset. The caddygee service account needs `roles/datastore.user` on that project.
 
 | Module | Without Firestore | With Firestore |
 |--------|------------------|----------------|

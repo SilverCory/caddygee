@@ -19,8 +19,8 @@ Enable by adding `firestore_app` to your Caddyfile global options block:
 ```
 
 `project_id` is required; `database_id` defaults to `(default)`. On a deployed
-caddygee, set `FIRESTORE_PROJECT_ID` instead and caddygee-server adds this block
-to the merged Caddyfile.
+caddygee, caddygee-server adds this block to the merged Caddyfile from
+`FIRESTORE_PROJECT_ID` (or the detected project) and `FIRESTORE_DATABASE_ID`.
 
 When `firestore_app` is configured:
 

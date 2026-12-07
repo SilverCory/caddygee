@@ -15,6 +15,8 @@
 //	CADDYFILE_PATH      Path to write the merged Caddyfile (default: /etc/caddy/Caddyfile)
 //	LISTEN_ADDRESS      Caddy listen address passed to the merger (default: :8080)
 //	TRUSTED_PROXIES     Space-separated CIDR ranges for trusted_proxies (default: GCP LB ranges)
+//	FIRESTORE_PROJECT_ID  Project for the Caddy firestore app (default: detected from the metadata server)
+//	FIRESTORE_DATABASE_ID Firestore database (default: "(default)")
 //	DEBUG_SIGNING_KEY   HMAC signing key for debug token issuance/verification (optional)
 //	DEBUG_ALLOWED_EMAIL If set, only this OIDC email may call /debug-token endpoints (optional)
 //
@@ -37,6 +39,7 @@ import (
 	"sync"
 	"time"
 
+	"cloud.google.com/go/compute/metadata"
 	"cloud.google.com/go/firestore"
 	"cloud.google.com/go/storage"
 	"google.golang.org/api/idtoken"
@@ -104,6 +107,8 @@ func main() {
 		}
 	}
 
+	srv.firestoreProject, srv.firestoreDatabase = resolveFirestoreProject(ctx)
+
 	if bucket == "" {
 		log.Printf("WARNING: CONFIG_BUCKET not set — running in fallback mode (no GCS, /deploy disabled)")
 		srv.writeFallbackCaddyfile()
@@ -155,22 +160,24 @@ func bypassAuth(_ context.Context, token, _ string) (string, error) {
 }
 
 type deployServer struct {
-	bucket         string
-	audience       string          // SEC-1: expected OIDC audience (Cloud Run service URL)
-	adminAddr      string
-	caddyfilePath  string
-	listenAddr     string
-	trustedProxies []string
-	gcs            *storage.Client
-	httpClient     *http.Client    // HIGH-1: shared client with timeout for admin API calls
-	verifyToken    verifyTokenFunc // nil → uses idtoken.Validate
-	caddyBin       string          // path to caddy binary; defaults to "caddy"
-	mu             sync.Mutex      // serialises concurrent deploys
+	bucket            string
+	audience          string // SEC-1: expected OIDC audience (Cloud Run service URL)
+	adminAddr         string
+	caddyfilePath     string
+	listenAddr        string
+	trustedProxies    []string
+	firestoreProject  string // emitted as firestore_app; empty = verify_api_key fails closed
+	firestoreDatabase string
+	gcs               *storage.Client
+	httpClient        *http.Client    // HIGH-1: shared client with timeout for admin API calls
+	verifyToken       verifyTokenFunc // nil → uses idtoken.Validate
+	caddyBin          string          // path to caddy binary; defaults to "caddy"
+	mu                sync.Mutex      // serialises concurrent deploys
 
 	// Debug token issuance.
-	debugSigningKey  []byte          // from DEBUG_SIGNING_KEY; nil = endpoint disabled
-	debugAllowedEmail string         // from DEBUG_ALLOWED_EMAIL; empty = any authenticated caller
-	fsClient         *firestore.Client // nil when Firestore not available
+	debugSigningKey   []byte            // from DEBUG_SIGNING_KEY; nil = endpoint disabled
+	debugAllowedEmail string            // from DEBUG_ALLOWED_EMAIL; empty = any authenticated caller
+	fsClient          *firestore.Client // nil when Firestore not available
 }
 
 func (s *deployServer) caddy() string {
@@ -487,14 +494,7 @@ func (s *deployServer) buildMergedCaddyfile(ctx context.Context, projectID, serv
 		}
 	}
 
-	return transpiler.MergeFragments(tmpDir, transpiler.Options{
-		CloudRun:           true,
-		ListenAddress:      s.listenAddr,
-		TrustedProxies:     s.trustedProxies,
-		AdminAddress:       s.adminAddr,
-		LogLevel:           os.Getenv("CADDY_LOG_LEVEL"),
-		FirestoreProjectID: os.Getenv("FIRESTORE_PROJECT_ID"),
-	})
+	return transpiler.MergeFragments(tmpDir, s.mergeOptions())
 }
 
 // buildAndWriteCaddyfile fetches all fragments from GCS, merges, and writes to disk.
@@ -520,13 +520,7 @@ func (s *deployServer) buildAndWriteCaddyfile(ctx context.Context) error {
 		}
 	}
 
-	merged, err := transpiler.MergeFragments(tmpDir, transpiler.Options{
-		CloudRun:           true,
-		ListenAddress:      s.listenAddr,
-		AdminAddress:       s.adminAddr,
-		LogLevel:           os.Getenv("CADDY_LOG_LEVEL"),
-		FirestoreProjectID: os.Getenv("FIRESTORE_PROJECT_ID"),
-	})
+	merged, err := transpiler.MergeFragments(tmpDir, s.mergeOptions())
 	if err != nil {
 		return err
 	}
@@ -647,4 +641,45 @@ func envOr(key, def string) string {
 		return v
 	}
 	return def
+}
+
+// mergeOptions is shared by cold start and /deploy so both produce the same global block.
+func (s *deployServer) mergeOptions() transpiler.Options {
+	return transpiler.Options{
+		CloudRun:            true,
+		ListenAddress:       s.listenAddr,
+		TrustedProxies:      s.trustedProxies,
+		AdminAddress:        s.adminAddr,
+		LogLevel:            os.Getenv("CADDY_LOG_LEVEL"),
+		FirestoreProjectID:  s.firestoreProject,
+		FirestoreDatabaseID: s.firestoreDatabase,
+	}
+}
+
+// resolveFirestoreProject picks the project for the Caddy firestore app. The
+// global block is owned by this server, not by fragments, so it must be set here.
+// Values the transpiler would drop are rejected here so the omission is logged.
+func resolveFirestoreProject(ctx context.Context) (project, database string) {
+	database = os.Getenv("FIRESTORE_DATABASE_ID")
+	if database != "" && database != "(default)" && !transpiler.ValidFirestoreDatabaseID(database) {
+		log.Printf("WARNING: FIRESTORE_DATABASE_ID %q is not a valid database ID — using (default)", database)
+		database = ""
+	}
+
+	project = os.Getenv("FIRESTORE_PROJECT_ID")
+	if project == "" && metadata.OnGCE() {
+		p, err := metadata.ProjectIDWithContext(ctx)
+		if err != nil {
+			log.Printf("WARNING: detecting project from metadata server failed: %v", err)
+		}
+		project = p
+	}
+	switch {
+	case project == "":
+		log.Printf("WARNING: FIRESTORE_PROJECT_ID not set and project not detectable — firestore_app omitted, verify_api_key will return 503")
+	case !transpiler.ValidFirestoreProjectID(project):
+		log.Printf("WARNING: Firestore project %q is not a bare GCP project ID — firestore_app omitted, verify_api_key will return 503", project)
+		project = ""
+	}
+	return project, database
 }
