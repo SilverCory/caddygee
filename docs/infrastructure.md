@@ -47,6 +47,8 @@ Cloud Run: caddygee
 | `CADDYGEE_AUDIENCE` | — | OIDC token audience for `/deploy` auth — must match the public service URL |
 | `LISTEN_ADDRESS` | `:8080` | Caddy bind address |
 | `TRUSTED_PROXIES` | GCP LB ranges | Space-separated CIDRs written into the global options block |
+| `FIRESTORE_PROJECT_ID` | Detected from metadata server | Adds a `firestore_app` block for this project to the global options, enabling Firestore for `verify_api_key`, `quota` and `kvm`. Without it `verify_api_key` returns 503. The service account needs `roles/datastore.user` |
+| `FIRESTORE_DATABASE_ID` | `(default)` | Firestore database for `firestore_app` |
 
 > `PORT` is injected automatically by Cloud Run and must not be set manually.
 

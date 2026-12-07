@@ -149,6 +149,8 @@ The caller's service account must have `roles/run.invoker` on the caddygee Cloud
 | `DEBUG_SIGNING_KEY` | — | If set, enables HMAC-signed debug tokens; issue tokens via `POST /debug-token` on the deploy server |
 | `DEBUG_ALLOWED_EMAIL` | — | Optional: if set, only this OIDC email may call `/debug-token` and `/debug-token/revoke` |
 | `DEBUG_BLOCKLIST` | — | Comma-separated token IDs to revoke at startup (env-var fallback when Firestore is not configured) |
+| `FIRESTORE_PROJECT_ID` | Detected from metadata server | Project for the `firestore_app` global option in the merged Caddyfile, so `verify_api_key`, `quota` and `kvm` use Firestore. Must be a bare GCP project ID; any other value is ignored with a warning. See [Firestore Integration](#firestore-integration) |
+| `FIRESTORE_DATABASE_ID` | `(default)` | Firestore database for `firestore_app` |
 
 > **Note:** Cloud Run automatically injects `PORT` — do not set it manually. Caddy listens on `LISTEN_ADDRESS` (`:8080`), not `PORT`.
 
@@ -168,36 +170,53 @@ See [`docs/policies.md`](docs/policies.md) for full reference. See also [`docs/d
 | `service_callout` | `ServiceCallout` | Implemented |
 | `spike_arrest` | `SpikeArrest` | Implemented |
 | `cors` | `CORS` | Implemented |
-| `verify_api_key` | `VerifyAPIKey` | Enforced via Firestore; passthrough without Firestore |
+| `verify_api_key` | `VerifyAPIKey` | Enforced via Firestore; fail-closed (503) without Firestore unless `passthrough` is set |
 | `extract_vars` | `ExtractVariables` | Implemented |
 | `quota` | `Quota` | Distributed via Firestore; in-memory fallback |
 | `kvm` | `KeyValueMapOperations` | Live Firestore reads with TTL cache; static fallback |
 
 ## Firestore Integration
 
-Several modules use Cloud Firestore for distributed state. Enable by adding the `firestore_app` directive to your Caddyfile global options block:
+Several modules use Cloud Firestore for distributed state. Enable it with the `firestore_app` global option:
 
 ```caddyfile
 {
     firestore_app {
-        project_id my-gcp-project
+        project_id  my-gcp-project
+        database_id (default)   # optional
     }
 }
 ```
 
+On a deployed caddygee you don't write this block yourself. caddygee-server adds it to the merged Caddyfile on cold start and on every `/deploy`. It uses `FIRESTORE_PROJECT_ID`, or the project detected from the Cloud Run metadata server when that is unset. The caddygee service account needs `roles/datastore.user` on that project.
+
 | Module | Without Firestore | With Firestore |
 |--------|------------------|----------------|
-| `verify_api_key` | Passthrough (logs warning) | Enforces — looks up key in `api_keys` collection |
+| `verify_api_key` | Fail-closed: every request gets 503. Add the `passthrough` subdirective to let requests through instead | Enforces — resolves key → app → product (`api_keys`, `apps`, `api_products`) |
 | `quota` | In-memory per-process counter | Distributed atomic counter in `quotas` collection |
 | `kvm` | Static baked-in values | Live values fetched from `kvm` collection (TTL from `<ExpiryTimeInSecs>`) |
 | `flow_state` (debug blocklist) | Falls back to `DEBUG_BLOCKLIST` env var | Revoked token IDs stored in `debug_blocklist` collection; checked with 30s cache |
 
 ### Required Firestore collections
 
-**`api_keys/{sha256(key)}`**
+`verify_api_key` reads three collections. The raw key is never stored; its SHA-256 hex digest is the document ID.
+
+**`api_keys/{sha256(key)}`** — lookup index from key to app:
 ```json
-{ "enabled": true, "app_id": "my-service", "quota_limit": 200, "quota_interval": 1, "quota_timeunit": "minute" }
+{ "app_id": "a1b2c3d4e5f60708", "enabled": true }
 ```
+
+**`apps/{app_id}`** — must have `status: "approved"`:
+```json
+{ "name": "my-app", "developer_id": "jane-example-com", "status": "approved", "product_ids": ["my-product"] }
+```
+
+**`api_products/{product_id}`** — the request path must start with one of `base_paths` (empty means any path). Quota fields feed the `quota` policy:
+```json
+{ "name": "my-product", "base_paths": ["/"], "quota_limit": 200, "quota_interval": 1, "quota_timeunit": "minute" }
+```
+
+caddygee-server's `/developers`, `/apps` and `/products` endpoints write these documents (see `cmd/caddygee-server/apikeys.go`).
 
 **`kvm/{map_name}`** — field names must match `Get.assignTo` values from the Apigee XML:
 ```json

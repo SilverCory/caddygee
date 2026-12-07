@@ -39,6 +39,14 @@ type Options struct {
 	// Only used when CloudRun is true. When empty, defaults to "INFO".
 	// Use "DEBUG" to capture per-request debug log lines from apigeecompat modules.
 	LogLevel string
+	// FirestoreProjectID, when set, adds a firestore_app block to the global
+	// options so apigeecompat modules (verify_api_key, quota, kvm) get a
+	// Firestore client. Only used when CloudRun is true. Must be a bare GCP
+	// project ID; anything else is ignored.
+	FirestoreProjectID string
+	// FirestoreDatabaseID sets database_id in the firestore_app block. Empty or
+	// invalid means "(default)".
+	FirestoreDatabaseID string
 }
 
 // CaddyConfig is the top-level internal model for a Caddy configuration.
