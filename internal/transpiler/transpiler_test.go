@@ -274,3 +274,40 @@ func TestEmitCaddyfile_HeaderValuesQuoted(t *testing.T) {
 		t.Errorf("header value not quoted; got:\n%s", out)
 	}
 }
+
+func TestTranspile_BasePathMatchesBareAndSubpaths(t *testing.T) {
+	bundle := &apigee.Bundle{
+		ProxyEndpoints: []apigee.ProxyEndpoint{
+			{
+				Name:                "default",
+				HTTPProxyConnection: apigee.HTTPProxyConnection{BasePath: "/ola"},
+				Flows: []apigee.Flow{
+					{Name: "Default"},
+				},
+			},
+		},
+	}
+	cfg, err := transpiler.Transpile(bundle, transpiler.Options{ListenAddress: ":2015"})
+	if err != nil {
+		t.Fatalf("Transpile: %v", err)
+	}
+	srv := cfg.Servers["srv0"]
+	if srv == nil || len(srv.Routes) == 0 {
+		t.Fatal("expected srv0 with routes")
+	}
+	route := srv.Routes[0]
+	if route.Matcher == nil {
+		t.Fatal("expected a matcher on the base-path flow")
+	}
+	want := map[string]bool{"/ola": false, "/ola/*": false}
+	for _, p := range route.Matcher.Paths {
+		if _, ok := want[p]; ok {
+			want[p] = true
+		}
+	}
+	for p, found := range want {
+		if !found {
+			t.Errorf("matcher paths %v missing %q", route.Matcher.Paths, p)
+		}
+	}
+}
