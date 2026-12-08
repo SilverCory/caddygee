@@ -114,7 +114,7 @@ type verifyGoogleIDTokenConfig struct {
 
 Extend `serviceCalloutConfig` with `Audience string \`json:"audience,omitempty"\``.
 
-There is no direct Apigee policy type that maps to `verify_google_idtoken`. It is written directly in fragments as a caddygee-native directive — no `mapPolicyToHandler` changes needed for the first pass.
+The `VerifyGoogleIDToken` bundle policy (a caddygee extension, see [policies.md](policies.md)) maps to `verify_google_idtoken`, so bundles can express it without hand-editing fragments.
 
 ### `internal/transpiler/emitter_caddyfile.go`
 
