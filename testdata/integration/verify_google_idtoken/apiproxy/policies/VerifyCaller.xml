@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<VerifyGoogleIDToken name="VerifyCaller">
+    <Audience>https://api.example.com</Audience>
+    <AllowedEmails>
+        <Email>allowed@example.com</Email>
+        <Email>other-allowed@example.com</Email>
+    </AllowedEmails>
+</VerifyGoogleIDToken>

@@ -145,6 +145,9 @@ type Policy struct {
 	// CORS fields
 	CORS *CORSPolicy
 
+	// VerifyGoogleIDToken fields
+	VerifyGoogleIDToken *VerifyGoogleIDTokenPolicy
+
 	// VerifyAPIKey fields
 	VerifyAPIKey *VerifyAPIKeyPolicy
 
@@ -236,6 +239,18 @@ type VerifyJWT struct {
 	PublicKey VerifyJWTKey  `xml:"PublicKey"`
 	Issuer    string        `xml:"Issuer"`
 	Audience  string        `xml:"Audience"`
+}
+
+// VerifyGoogleIDTokenPolicy holds parsed config for a <VerifyGoogleIDToken>
+// policy. This is a caddygee extension; Apigee has no equivalent.
+type VerifyGoogleIDTokenPolicy struct {
+	Audience      string               `xml:"Audience"`
+	AllowedEmails GoogleIDTokenAllowed `xml:"AllowedEmails"`
+}
+
+// GoogleIDTokenAllowed is the caller email allowlist of a VerifyGoogleIDToken policy.
+type GoogleIDTokenAllowed struct {
+	Emails []string `xml:"Email"`
 }
 
 // VerifyJWTKey holds either a static PEM value or a JWKS URI.

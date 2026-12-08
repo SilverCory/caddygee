@@ -483,6 +483,14 @@ func mapPolicyToHandler(policyName string, bundle *apigee.Bundle, phase string) 
 			PolicyName: pol.Name,
 			Config:     raw,
 		}
+	case "VerifyGoogleIDToken":
+		cfg := buildVerifyGoogleIDTokenConfig(pol)
+		raw, _ := json.Marshal(cfg)
+		return PolicyHandler{
+			Module:     "http.handlers.verify_google_idtoken",
+			PolicyName: pol.Name,
+			Config:     raw,
+		}
 	case "SpikeArrest":
 		cfg := buildSpikeArrestConfig(pol)
 		raw, _ := json.Marshal(cfg)
@@ -598,6 +606,20 @@ type verifyGoogleIDTokenConfig struct {
 	PolicyName    string   `json:"policy_name"`
 	Audience      string   `json:"audience"`
 	AllowedEmails []string `json:"allowed_emails,omitempty"`
+}
+
+func buildVerifyGoogleIDTokenConfig(pol apigee.Policy) verifyGoogleIDTokenConfig {
+	vg := pol.VerifyGoogleIDToken
+	cfg := verifyGoogleIDTokenConfig{
+		PolicyName: pol.Name,
+		Audience:   vg.Audience,
+	}
+	for _, e := range vg.AllowedEmails.Emails {
+		if e = strings.TrimSpace(e); e != "" {
+			cfg.AllowedEmails = append(cfg.AllowedEmails, e)
+		}
+	}
+	return cfg
 }
 
 func buildServiceCalloutConfig(pol apigee.Policy) serviceCalloutConfig {
