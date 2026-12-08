@@ -655,16 +655,31 @@ func (h *gatewayHandle) GET(path string, headers ...string) *http.Response {
 
 // helpers
 
+// usedPorts stops freePort handing out a port twice. The listener is closed
+// before the port is used, so the OS can otherwise return it again.
+var (
+	usedPortsMu sync.Mutex
+	usedPorts   = map[string]bool{}
+)
+
 func freePort(t *testing.T) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("finding free port: %v", err)
+	usedPortsMu.Lock()
+	defer usedPortsMu.Unlock()
+	for range 100 {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("finding free port: %v", err)
+		}
+		_, port, _ := net.SplitHostPort(l.Addr().String())
+		l.Close()
+		if !usedPorts[port] {
+			usedPorts[port] = true
+			return port
+		}
 	}
-	addr := l.Addr().String()
-	l.Close()
-	_, port, _ := net.SplitHostPort(addr)
-	return port
+	t.Fatal("no unused free port after 100 attempts")
+	return ""
 }
 
 func waitForFile(path string, timeout time.Duration) error {
