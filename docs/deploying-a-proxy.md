@@ -79,7 +79,7 @@ curl -sS -X POST https://gateway.example.com/deploy \
   --data-binary @my-api.caddyfile
 ```
 
-A `200 OK` response means the fragment passed all three validation gates and Caddy has hot-reloaded with the new config.
+A `200 OK` response means the fragment passed all three validation gates, Caddy on the instance that served the request has reloaded, and the fragment is stored in GCS. Other instances reload within `CONFIG_SYNC_INTERVAL` (default 30s).
 
 ### Validation gates
 
@@ -96,9 +96,11 @@ Only after all three pass is the fragment written to GCS.
 | Status | Meaning |
 |--------|---------|
 | `400` | Invalid `X-Service-Name` header, empty body, or fragment syntax error |
-| `401` | Missing or invalid OIDC token |
+| `401` | Missing or invalid OIDC token, or the caller isn't in `CADDYGEE_ALLOWED_CALLERS` |
 | `422` | Fragment is valid on its own but breaks the merged config |
 | `503` | Caddy rejected the reload (config was rolled back automatically) |
+| `404` | `DELETE` only: no fragment with that name for the caller's project |
+| `500` | Caddy reloaded but storing the fragment in GCS failed. Retry; the instance reverts to the bucket on its next sync |
 
 ## 5. Verify the deployment
 
@@ -190,11 +192,12 @@ The same applies to `js_callout source`.
 
 ## Updating or removing a proxy
 
-**Update:** repeat steps 2–4 with the revised bundle. The new fragment overwrites the previous one in GCS and Caddy hot-reloads immediately.
+**Update:** repeat steps 2–4 with the revised bundle. The new fragment overwrites the previous one in GCS.
 
-**Remove:** delete the fragment from GCS and trigger a reload by posting any other fragment, or restart the Cloud Run service:
+**Remove:** send `DELETE /deploy` with the same token and `X-Service-Name`. It validates the config without the fragment, reloads, then deletes it from GCS:
 
 ```bash
-gcloud storage rm \
-  gs://<config-bucket>/<project-id>/my-api.caddyfile
+curl -sS -X DELETE https://gateway.example.com/deploy \
+  -H "Authorization: Bearer $TOKEN" \
+  -H "X-Service-Name: my-api"
 ```

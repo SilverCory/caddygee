@@ -79,15 +79,21 @@ func buildBinaries(t *testing.T) {
 //   - GET /storage/v1/b/{bucket}/o/{name}  — get object metadata
 //   - GET /storage/v1/b/{bucket}/o/{name}?alt=media — download
 //   - POST /upload/storage/v1/b/{bucket}/o?uploadType=multipart — upload
+//   - DELETE /storage/v1/b/{bucket}/o/{name} — delete
+//
+// Every write bumps the object's generation, as real GCS does; the config
+// sync loop relies on generations to notice changes.
 type fakeGCS struct {
 	mu      sync.RWMutex
 	objects map[string][]byte // key: "bucket/name"
+	gens    map[string]int64  // key: "bucket/name"
+	nextGen int64
 	srv     *httptest.Server
 	t       *testing.T
 }
 
 func newFakeGCS(t *testing.T) *fakeGCS {
-	f := &fakeGCS{objects: make(map[string][]byte), t: t}
+	f := &fakeGCS{objects: make(map[string][]byte), gens: make(map[string]int64), t: t}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", f.handle)
 	f.srv = httptest.NewServer(mux)
@@ -101,8 +107,24 @@ func (f *fakeGCS) Close() { f.srv.Close() }
 // Put stores an object directly (used to pre-seed the bucket).
 func (f *fakeGCS) Put(bucket, name, content string) {
 	f.mu.Lock()
-	f.objects[bucket+"/"+name] = []byte(content)
+	f.store(bucket+"/"+name, []byte(content))
 	f.mu.Unlock()
+}
+
+// Delete removes an object directly (simulates another instance deleting it).
+func (f *fakeGCS) Delete(bucket, name string) {
+	f.mu.Lock()
+	delete(f.objects, bucket+"/"+name)
+	delete(f.gens, bucket+"/"+name)
+	f.mu.Unlock()
+}
+
+// store writes an object and assigns it a new generation. Caller holds f.mu.
+func (f *fakeGCS) store(key string, content []byte) int64 {
+	f.nextGen++
+	f.objects[key] = content
+	f.gens[key] = f.nextGen
+	return f.nextGen
 }
 
 // Get retrieves an object directly (used for assertions).
@@ -160,7 +182,9 @@ func (f *fakeGCS) handle(w http.ResponseWriter, r *http.Request) {
 		if decoded, err := decodePathSegment(name); err == nil {
 			name = decoded
 		}
-		if r.URL.Query().Get("alt") == "media" {
+		if r.Method == http.MethodDelete {
+			f.handleDelete(w, bucket, name)
+		} else if r.URL.Query().Get("alt") == "media" {
 			f.handleDownload(w, r, bucket, name)
 		} else {
 			f.handleMetadata(w, r, bucket, name)
@@ -176,10 +200,11 @@ func (f *fakeGCS) handleBucket(w http.ResponseWriter, _ *http.Request, bucket st
 }
 
 type gcsObject struct {
-	Kind   string `json:"kind"`
-	Name   string `json:"name"`
-	Bucket string `json:"bucket"`
-	Size   string `json:"size"`
+	Kind       string `json:"kind"`
+	Name       string `json:"name"`
+	Bucket     string `json:"bucket"`
+	Size       string `json:"size"`
+	Generation string `json:"generation,omitempty"`
 }
 
 type gcsListResponse struct {
@@ -201,10 +226,11 @@ func (f *fakeGCS) handleList(w http.ResponseWriter, r *http.Request, bucket stri
 			continue
 		}
 		items = append(items, gcsObject{
-			Kind:   "storage#object",
-			Name:   name,
-			Bucket: bucket,
-			Size:   fmt.Sprint(len(val)),
+			Kind:       "storage#object",
+			Name:       name,
+			Bucket:     bucket,
+			Size:       fmt.Sprint(len(val)),
+			Generation: fmt.Sprint(f.gens[key]),
 		})
 	}
 	f.mu.RUnlock()
@@ -216,12 +242,13 @@ func (f *fakeGCS) handleList(w http.ResponseWriter, r *http.Request, bucket stri
 func (f *fakeGCS) handleMetadata(w http.ResponseWriter, _ *http.Request, bucket, name string) {
 	f.mu.RLock()
 	val, ok := f.objects[bucket+"/"+name]
+	gen := f.gens[bucket+"/"+name]
 	f.mu.RUnlock()
 	if !ok {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	obj := gcsObject{Kind: "storage#object", Name: name, Bucket: bucket, Size: fmt.Sprint(len(val))}
+	obj := gcsObject{Kind: "storage#object", Name: name, Bucket: bucket, Size: fmt.Sprint(len(val)), Generation: fmt.Sprint(gen)}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(obj)
 }
@@ -305,10 +332,10 @@ func (f *fakeGCS) handleUpload(w http.ResponseWriter, r *http.Request, rest stri
 	}
 
 	f.mu.Lock()
-	f.objects[bucket+"/"+name] = content
+	gen := f.store(bucket+"/"+name, content)
 	f.mu.Unlock()
 
-	obj := gcsObject{Kind: "storage#object", Name: name, Bucket: bucket, Size: fmt.Sprint(len(content))}
+	obj := gcsObject{Kind: "storage#object", Name: name, Bucket: bucket, Size: fmt.Sprint(len(content)), Generation: fmt.Sprint(gen)}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(obj)
@@ -335,17 +362,17 @@ func decodePathSegment(s string) (string, error) {
 
 // gatewayHandle manages a running caddygee-server and caddy pair.
 type gatewayHandle struct {
-	t           *testing.T
-	srvCmd      *exec.Cmd
-	caddyCmd    *exec.Cmd
-	deployPort  string
-	caddyPort   string
-	adminPort   string
-	bucket      string
-	workDir     string
-	gcs         *fakeGCS
-	projectID   string
-	caddyLog    *testLog // caddy subprocess log (may be watched for debug lines)
+	t          *testing.T
+	srvCmd     *exec.Cmd
+	caddyCmd   *exec.Cmd
+	deployPort string
+	caddyPort  string
+	adminPort  string
+	bucket     string
+	workDir    string
+	gcs        *fakeGCS
+	projectID  string
+	caddyLog   *testLog // caddy subprocess log (may be watched for debug lines)
 }
 
 // startGateway builds and starts caddygee-server + caddy for one test.
@@ -628,16 +655,31 @@ func (h *gatewayHandle) GET(path string, headers ...string) *http.Response {
 
 // helpers
 
+// usedPorts stops freePort handing out a port twice. The listener is closed
+// before the port is used, so the OS can otherwise return it again.
+var (
+	usedPortsMu sync.Mutex
+	usedPorts   = map[string]bool{}
+)
+
 func freePort(t *testing.T) string {
 	t.Helper()
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("finding free port: %v", err)
+	usedPortsMu.Lock()
+	defer usedPortsMu.Unlock()
+	for range 100 {
+		l, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatalf("finding free port: %v", err)
+		}
+		_, port, _ := net.SplitHostPort(l.Addr().String())
+		l.Close()
+		if !usedPorts[port] {
+			usedPorts[port] = true
+			return port
+		}
 	}
-	addr := l.Addr().String()
-	l.Close()
-	_, port, _ := net.SplitHostPort(addr)
-	return port
+	t.Fatal("no unused free port after 100 attempts")
+	return ""
 }
 
 func waitForFile(path string, timeout time.Duration) error {
@@ -740,4 +782,17 @@ func (l *testLog) Write(p []byte) (int, error) {
 		l.mu.Unlock()
 	}
 	return len(p), nil
+}
+
+func (f *fakeGCS) handleDelete(w http.ResponseWriter, bucket, name string) {
+	f.mu.Lock()
+	_, ok := f.objects[bucket+"/"+name]
+	delete(f.objects, bucket+"/"+name)
+	delete(f.gens, bucket+"/"+name)
+	f.mu.Unlock()
+	if !ok {
+		http.Error(w, "not found", http.StatusNotFound)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
 }
