@@ -78,6 +78,7 @@ When `firestore_app` is configured:
 - [x] `raise_fault` — short-circuit with a fixed error response (RaiseFault)
 - [x] `google_auth` — fetch Google OIDC ID Token and inject as Bearer (target authentication)
 - [x] `verify_jwt` — verify RS256/RS512 JWT from Authorization header (VerifyJWT)
+- [x] `verify_google_idtoken` — verify Google OIDC ID token and caller allowlist (VerifyGoogleIDToken, caddygee extension)
 - [x] `js_callout` — execute inline JS against flow variables (Javascript)
 - [x] `service_callout` — synchronous HTTP sub-request (ServiceCallout)
 - [x] `spike_arrest` — per-server token-bucket rate limiting (SpikeArrest)
@@ -253,6 +254,49 @@ verify_jwt {
 | `issuer <string>` | Expected `iss` claim value |
 | `audience <string>` | Expected `aud` claim value (optional) |
 | `policy_name <string>` | Namespaces decoded claims in flow state (**required**) |
+
+---
+
+## `verify_google_idtoken`
+
+**File:** `modules/apigeecompat/verify_google_idtoken.go`
+**Apigee equivalent:** none — caddygee extension (`<VerifyGoogleIDToken>` policy)
+
+Verifies a Google-issued OIDC ID token from the `Authorization: Bearer` header, as sent
+by Cloud Run service-to-service callers. Missing or invalid token or wrong `aud`:
+`401`. Valid token whose email is not in the allowlist: `403`. On success, stores
+`google_idtoken.<policy_name>.email`, `.sub` and `.hd` as flow variables.
+
+With no allowlist, any Google-issued token with the right audience is accepted. Use
+`<AllowedEmails>` to restrict callers to specific service accounts.
+
+Bundle policy (`<Audience>` is required; a missing or blank value fails the transpile
+rather than producing an open route):
+
+```xml
+<VerifyGoogleIDToken name="VerifyCaller">
+    <Audience>https://api.example.com</Audience>
+    <AllowedEmails>
+        <Email>caller@my-project.iam.gserviceaccount.com</Email>
+    </AllowedEmails>
+</VerifyGoogleIDToken>
+```
+
+Emitted Caddyfile:
+
+```caddyfile
+verify_google_idtoken {
+    policy_name VerifyCaller
+    audience    https://api.example.com
+    allowed_emails caller@my-project.iam.gserviceaccount.com
+}
+```
+
+| Policy element | Subdirective | Description |
+|---|---|---|
+| `name` attribute | `policy_name <string>` | Namespaces flow variables (**required**) |
+| `<Audience>` | `audience <url>` | Expected `aud` claim, usually this service's Cloud Run URL (**required**) |
+| `<AllowedEmails><Email>` (repeatable) | `allowed_emails <email>...` | Caller email allowlist; absent or empty means any valid token is accepted |
 
 ---
 

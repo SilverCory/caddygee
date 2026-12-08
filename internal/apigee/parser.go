@@ -127,6 +127,16 @@ func parsePolicyFile(path string) (Policy, error) {
 			return Policy{}, fmt.Errorf("unmarshal VerifyJWT: %w", err)
 		}
 		p.VerifyJWT = &vj
+	case "VerifyGoogleIDToken":
+		var vg VerifyGoogleIDTokenPolicy
+		if err := xml.Unmarshal(data, &vg); err != nil {
+			return Policy{}, fmt.Errorf("unmarshal VerifyGoogleIDToken: %w", err)
+		}
+		vg.Audience = strings.TrimSpace(vg.Audience)
+		if vg.Audience == "" {
+			return Policy{}, fmt.Errorf("VerifyGoogleIDToken %q: <Audience> is required", nameAttr)
+		}
+		p.VerifyGoogleIDToken = &vg
 	case "SpikeArrest":
 		var sa SpikeArrestPolicy
 		if err := xml.Unmarshal(data, &sa); err != nil {
