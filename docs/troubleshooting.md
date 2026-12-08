@@ -87,11 +87,9 @@ Caddy failed to provision the merged config. The full error in `jsonPayload.msg`
 
 ## `no routes configured` response from the gateway
 
-**Cause:** caddygee started with its fallback Caddyfile — no fragments were loaded. This means either:
-- The GCS bucket is empty (no fragments deployed yet)
-- caddygee-server failed to fetch from GCS on cold start (check logs for `cold-start merge failed`)
+**Cause:** caddygee-server couldn't read the bucket on cold start (logs say `cold-start merge failed`), so Caddy started on its fallback config. An empty bucket doesn't cause this; it starts with no routes but still serves `/deploy`.
 
-**Fix:** Deploy at least one fragment via `/deploy` or upload fragments to GCS directly, then restart the service.
+**Fix:** The sync loop retries every `CONFIG_SYNC_INTERVAL` and loads the bucket once it's readable. If it keeps failing (`config sync failed` in the logs), check that the caddygee service account has `roles/storage.objectAdmin` on the config bucket.
 
 ---
 

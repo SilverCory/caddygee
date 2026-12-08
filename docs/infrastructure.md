@@ -49,6 +49,8 @@ Cloud Run: caddygee
 | `TRUSTED_PROXIES` | GCP LB ranges | Space-separated CIDRs written into the global options block |
 | `FIRESTORE_PROJECT_ID` | Detected from metadata server | Adds a `firestore_app` block for this project to the global options, enabling Firestore for `verify_api_key`, `quota` and `kvm`. Without it `verify_api_key` returns 503. The service account needs `roles/datastore.user` |
 | `FIRESTORE_DATABASE_ID` | `(default)` | Firestore database for `firestore_app` |
+| `CADDYGEE_ALLOWED_CALLERS` | Any service account | Comma-separated service account emails allowed to call `/deploy`. Unset, any Google service account that can mint a token for `CADDYGEE_AUDIENCE` can deploy, so set it in every real environment |
+| `CONFIG_SYNC_INTERVAL` | `30s` | How often each instance checks the bucket and reloads if fragments changed. `/deploy` reloads only the instance that serves it; this is how the rest catch up. `0` disables it |
 
 > `PORT` is injected automatically by Cloud Run and must not be set manually.
 
@@ -99,7 +101,7 @@ gcloud storage cat gs://<config-bucket>/<project-id>/my-api.caddyfile
 gcloud storage rm gs://<config-bucket>/<project-id>/my-api.caddyfile
 ```
 
-On cold start, caddygee fetches all fragments and rebuilds the Caddyfile. To force a rebuild without a code change, trigger a new revision:
+Every instance checks the bucket every `CONFIG_SYNC_INTERVAL` and reloads when a fragment is added, changed or removed, so editing the bucket directly takes effect without a restart. To force a full rebuild anyway, trigger a new revision:
 
 ```bash
 gcloud run services update caddygee \
