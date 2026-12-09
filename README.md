@@ -267,7 +267,7 @@ If `DEBUG_SIGNING_KEY` is unset, debug logging is entirely disabled.
 - **`route` blocks** are used instead of `handle` blocks because apigeecompat directives are not registered in Caddy's directive ordering system.
 - **Matcher names** are prefixed with a slug derived from the proxy base path (e.g. `/profile-api/v2` → `profile_api_v2_`) to avoid collisions when merging multiple proxy bundles.
 - **`environment.name`** is seeded from `ENVIRONMENT_NAME` at provision time by `flow_state`, allowing `when` to route to environment-specific Cloud Run targets at request time.
-- **`google_auth`** uses Application Default Credentials to fetch a Google OIDC ID Token. This requires a service account — it will fail with user credentials locally.
+- **`google_auth`** uses Application Default Credentials to fetch a Google OIDC ID Token. The token source is created on the first request, so `caddy validate` and the `/deploy` gates need no credentials. Serving requests needs a service account: user credentials fail at the first request.
 - **KVM live mode**: Firestore document fields must use the `Get.assignTo` variable names (e.g. `getAuthApiBaseUrl`), not the KVM key names (e.g. `authApiBaseUrl`).
 
 ## Docker

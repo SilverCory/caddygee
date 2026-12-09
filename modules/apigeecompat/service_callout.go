@@ -16,7 +16,6 @@ import (
 	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
 	"go.uber.org/zap"
 	"golang.org/x/oauth2"
-	"google.golang.org/api/idtoken"
 )
 
 func init() {
@@ -89,11 +88,7 @@ func (s *ServiceCallout) Provision(ctx caddy.Context) error {
 			}
 			s.tokenSource = oauth2.StaticTokenSource(&oauth2.Token{AccessToken: tok})
 		} else {
-			ts, err := idtoken.NewTokenSource(context.Background(), s.Audience)
-			if err != nil {
-				return fmt.Errorf("service_callout: creating token source for audience %q: %w", s.Audience, err)
-			}
-			s.tokenSource = ts
+			s.tokenSource = &lazyTokenSource{audience: s.Audience, create: newIDTokenSource}
 		}
 	}
 	return nil
