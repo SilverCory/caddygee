@@ -24,6 +24,7 @@ func rootCmd() *cobra.Command {
 	root.AddCommand(transpileCmd())
 	root.AddCommand(validateCmd())
 	root.AddCommand(mergeCmd())
+	root.AddCommand(deployCmd())
 	return root
 }
 

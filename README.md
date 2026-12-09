@@ -119,18 +119,32 @@ Merges a directory of Caddyfile fragments into a complete Caddyfile.
 | `--output` | stdout | Output file path |
 | `--cloud-run` | false | Wrap with Cloud Run global options block |
 
+### `caddygee-cli deploy`
+
+Deploys a directory of fragments to a caddygee `/deploy` endpoint. See [Deploying a proxy](docs/deploying-a-proxy.md#3-deploy) for which token option to use where.
+
+| Flag | Default | Description |
+|------|---------|-------------|
+| `--url` | required | The `/deploy` endpoint URL. Must be `https://` unless `--insecure` |
+| `--dir` | required | Directory of `<name>.caddyfile` fragments; `<name>` is the service name |
+| `--audience` | required without `--token-file` | Must equal the server's `CADDYGEE_AUDIENCE` |
+| `--changed-only` | false | Skip fragments identical to the stored copy |
+| `--prune` | false | Remove stored fragments for the caller's project that aren't in `--dir` |
+| `--dry-run` | false | Print what would change without changing it |
+| `--impersonate-service-account` | — | Mint the token by impersonating this service account |
+| `--token-file` | — | Read a pre-minted token from a file, or `-` for stdin |
+| `--insecure` | false | Allow `http://`, for local testing |
+
 ## Deploy Endpoint
 
-Services push fragments to caddygee using an OIDC-authenticated HTTP POST:
+Services push fragments to caddygee with `caddygee-cli deploy`, which mints an OIDC ID token and calls `/deploy` for each fragment:
 
 ```bash
-TOKEN=$(gcloud auth print-identity-token --audiences=$CADDYGEE_URL)
-
-curl -sf -X POST $CADDYGEE_URL/deploy \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "X-Service-Name: my-api" \
-  --data-binary @my-api.caddyfile
+caddygee-cli deploy --url $CADDYGEE_URL/deploy --audience $CADDYGEE_URL \
+  --impersonate-service-account <caller-sa> --dir fragments --changed-only
 ```
+
+`/deploy` accepts `POST` (create or replace), `DELETE` (remove) and `GET` (list the caller's fragments with their SHA-256). See [Deploying a proxy](docs/deploying-a-proxy.md) for calling it directly.
 
 The caller's service account must have `roles/run.invoker` on the caddygee Cloud Run service. The project ID is extracted from the token's `email` claim to namespace fragments in GCS: `gs://$CONFIG_BUCKET/$project_id/my-api.caddyfile`.
 
