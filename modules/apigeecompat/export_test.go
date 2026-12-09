@@ -117,3 +117,11 @@ func SetGoogleIDTokenValidate(fn func(ctx context.Context, token, audience strin
 func (s *ServiceCallout) SetTokenSource(ts oauth2.TokenSource) {
 	s.tokenSource = ts
 }
+
+// SetNewIDTokenSource replaces the ID token source constructor used by
+// google_auth and service_callout. Returns a cleanup function that restores it.
+func SetNewIDTokenSource(fn func(ctx context.Context, audience string) (oauth2.TokenSource, error)) func() {
+	orig := newIDTokenSource
+	newIDTokenSource = fn
+	return func() { newIDTokenSource = orig }
+}
