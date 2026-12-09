@@ -6,7 +6,7 @@ This guide walks through deploying an Apigee proxy bundle to a running caddygee 
 
 - `caddygee` CLI built and on your `$PATH` (see [Building](#building-the-cli))
 - A GCP service account in the **caller project** with `roles/run.invoker` on the caddygee Cloud Run service (see [Service account permissions](#service-account-permissions))
-- `gcloud` authenticated as (or able to impersonate) that service account
+- Credentials for that service account, or permission to impersonate it (see [Tokens](#tokens))
 
 ## Overview
 
@@ -37,49 +37,59 @@ go install ./cmd/caddygee
 Run from the root of your API proxy repository:
 
 ```bash
+mkdir -p fragments
 caddygee transpile \
   --input  services/my-api/proxy/apiproxy \
-  --output my-api.caddyfile \
+  --output fragments/my-api.caddyfile \
   --fragment
 ```
 
-`--fragment` emits bare route content only (no server block). This is the format the `/deploy` endpoint expects.
+`--fragment` emits bare route content only (no server block). This is the format the `/deploy` endpoint expects. The file name, without `.caddyfile`, is the service name the fragment is stored under. It must match `[a-z0-9][a-z0-9_-]{0,62}`.
 
 Verify the output looks reasonable:
 
 ```bash
-cat my-api.caddyfile
+cat fragments/my-api.caddyfile
 ```
 
-## 3. Obtain an OIDC ID token
-
-The deploy endpoint validates the token audience against the value of `CADDYGEE_AUDIENCE` on the running caddygee instance (e.g. `https://gateway.example.com`).
+## 3. Deploy
 
 ```bash
-TOKEN=$(gcloud auth print-identity-token \
-  --audiences="https://gateway.example.com" \
-  --impersonate-service-account=<your-sa>@<your-project>.iam.gserviceaccount.com)
+caddygee deploy \
+  --url https://gateway.example.com/deploy \
+  --audience https://gateway.example.com \
+  --impersonate-service-account <your-sa>@<your-project>.iam.gserviceaccount.com \
+  --dir fragments \
+  --changed-only
 ```
 
-If your `gcloud` session is already running as the service account:
+`deploy` sends each `<name>.caddyfile` in `--dir` to `POST /deploy`, reports each one, carries on after a failure, and exits non-zero if any failed. It only sends to `https://` URLs.
 
-```bash
-TOKEN=$(gcloud auth print-identity-token \
-  --audiences="https://gateway.example.com")
-```
+| Flag | Purpose |
+|------|---------|
+| `--url` | The `/deploy` endpoint. Required |
+| `--audience` | Must exactly match `CADDYGEE_AUDIENCE` on the server, including the scheme and with no trailing slash |
+| `--dir` | Directory of `<name>.caddyfile` fragments. Required |
+| `--changed-only` | Skip fragments identical to the copy the server has stored |
+| `--prune` | Remove fragments stored for your project that aren't in `--dir`. Refused when `--dir` has no fragments |
+| `--dry-run` | Print what would be deployed and removed, and change nothing |
+| `--impersonate-service-account` | Mint the token by impersonating this service account (see [Tokens](#tokens)) |
+| `--token-file` | Use a token you minted yourself, from a file or `-` for stdin. It isn't refreshed |
+| `--insecure` | Allow an `http://` URL, for testing against a local server |
 
-> **Note:** The token audience must exactly match the `CADDYGEE_AUDIENCE` env var on the Cloud Run service — including scheme and no trailing slash.
+`--changed-only` and `--prune` use `GET /deploy`, added in caddygee 0.8.0. Leave `--prune` off where builds from several branches deploy to the same gateway: a branch without someone else's new proxy would remove it.
 
-## 4. POST the fragment
+### Tokens
 
-```bash
-curl -sS -X POST https://gateway.example.com/deploy \
-  -H "Authorization: Bearer $TOKEN" \
-  -H "X-Service-Name: my-api" \
-  --data-binary @my-api.caddyfile
-```
+`/deploy` identifies the caller by the ID token's `email` claim, so the token must carry it.
 
-A `200 OK` response means the fragment passed all three validation gates, Caddy on the instance that served the request has reloaded, and the fragment is stored in GCS. Other instances reload within `CONFIG_SYNC_INTERVAL` (default 30s).
+| Where `deploy` runs | Use |
+|---|---|
+| Cloud Build | `--impersonate-service-account` with the build's own service account, which needs `roles/iam.serviceAccountTokenCreator` on itself. Cloud Build's metadata server can't mint a token with the `email` claim |
+| Your machine, with `gcloud auth application-default login` | `--impersonate-service-account`, with `roles/iam.serviceAccountTokenCreator` on the service account. User credentials can't mint ID tokens for an audience |
+| Cloud Run, GCE or GKE as the service account, or with a service account key in `GOOGLE_APPLICATION_CREDENTIALS` | No token flag. Application Default Credentials are used |
+
+A `200 OK` response for a fragment means the fragment passed all three validation gates, Caddy on the instance that served the request has reloaded, and the fragment is stored in GCS. Other instances reload within `CONFIG_SYNC_INTERVAL` (default 30s).
 
 ### Validation gates
 
@@ -101,8 +111,9 @@ Only after all three pass is the fragment written to GCS.
 | `503` | Caddy rejected the reload (config was rolled back automatically) |
 | `404` | `DELETE` only: no fragment with that name for the caller's project |
 | `500` | Caddy reloaded but storing the fragment in GCS failed. Retry; the instance reverts to the bucket on its next sync |
+| `405` | `GET` on a server older than 0.8.0, which can't list fragments |
 
-## 5. Verify the deployment
+## 4. Verify the deployment
 
 Check the Cloud Run logs:
 
@@ -192,12 +203,34 @@ The same applies to `js_callout source`.
 
 ## Updating or removing a proxy
 
-**Update:** repeat steps 2–4 with the revised bundle. The new fragment overwrites the previous one in GCS.
+**Update:** repeat steps 2 and 3 with the revised bundle. The new fragment overwrites the previous one in GCS.
 
-**Remove:** send `DELETE /deploy` with the same token and `X-Service-Name`. It validates the config without the fragment, reloads, then deletes it from GCS:
+**Remove:** delete the fragment file and run `deploy` with `--prune`, or send `DELETE /deploy` with the service name. Either way the server validates the config without the fragment, reloads, then deletes it from GCS:
 
 ```bash
 curl -sS -X DELETE https://gateway.example.com/deploy \
   -H "Authorization: Bearer $TOKEN" \
   -H "X-Service-Name: my-api"
 ```
+
+## Calling /deploy without the CLI
+
+Mint a token with the `email` claim, then send it on stdin so it stays out of `curl`'s arguments:
+
+```bash
+TOKEN=$(gcloud auth print-identity-token \
+  --audiences="https://gateway.example.com" \
+  --impersonate-service-account=<your-sa>@<your-project>.iam.gserviceaccount.com \
+  --include-email)
+
+printf 'Authorization: Bearer %s\n' "$TOKEN" |
+  curl -sS --proto '=https' -X POST https://gateway.example.com/deploy \
+    -H @- -H "X-Service-Name: my-api" \
+    --data-binary @fragments/my-api.caddyfile
+```
+
+| Request | Purpose |
+|---|---|
+| `POST /deploy` with `X-Service-Name` and the fragment as the body | Create or replace a fragment |
+| `DELETE /deploy` with `X-Service-Name` | Remove a fragment. `404` if it doesn't exist |
+| `GET /deploy` | List your project's fragments as `{"fragments":[{"name":"my-api","sha256":"<hex>"}]}`. The hash is of the stored fragment, which is exactly what was posted |

@@ -37,7 +37,6 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -47,6 +46,7 @@ import (
 	"cloud.google.com/go/storage"
 	"google.golang.org/api/idtoken"
 
+	"caddygee/internal/deployclient"
 	"caddygee/internal/transpiler"
 	"caddygee/modules/apigeecompat"
 )
@@ -154,10 +154,6 @@ func main() {
 	}
 }
 
-// serviceNameRE allows only lowercase alphanumeric, hyphens, and underscores,
-// 1–63 characters, starting with a letter or digit (MEDIUM-1).
-var serviceNameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,62}$`)
-
 // verifyTokenFunc validates an OIDC Bearer token and returns the caller's GCP project ID.
 // It mirrors the signature of idtoken.Validate for testability.
 type verifyTokenFunc func(ctx context.Context, token, audience string) (projectID string, err error)
@@ -202,7 +198,7 @@ func (s *deployServer) caddy() string {
 	return "caddy"
 }
 
-// handleDeploy handles POST and DELETE /deploy.
+// handleDeploy handles GET, POST and DELETE /deploy.
 //
 // Request:
 //
@@ -213,8 +209,10 @@ func (s *deployServer) caddy() string {
 // The caller's project is extracted from the OIDC token's service account email.
 // The fragment is stored at gs://<bucket>/<project-id>/<service-name>.caddyfile.
 // POST creates or replaces it; DELETE removes it (404 if it doesn't exist).
+// GET lists the caller's fragments with their SHA-256, so clients can skip
+// unchanged ones without read access to the bucket.
 func (s *deployServer) handleDeploy(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost && r.Method != http.MethodDelete {
+	if r.Method != http.MethodGet && r.Method != http.MethodPost && r.Method != http.MethodDelete {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
@@ -235,13 +233,18 @@ func (s *deployServer) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if r.Method == http.MethodGet {
+		s.listCallerFragments(w, r, projectID)
+		return
+	}
+
 	serviceName := r.Header.Get("X-Service-Name")
 	if serviceName == "" {
 		http.Error(w, "X-Service-Name header required", http.StatusBadRequest)
 		return
 	}
 	// MEDIUM-1: Strict allowlist — prevents path traversal and injection.
-	if !serviceNameRE.MatchString(serviceName) {
+	if !deployclient.ServiceNameRE.MatchString(serviceName) {
 		http.Error(w, "X-Service-Name must match [a-z0-9][a-z0-9_-]{0,62}", http.StatusBadRequest)
 		return
 	}

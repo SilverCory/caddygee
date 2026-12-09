@@ -25,6 +25,7 @@ import (
 var (
 	caddyBin       string
 	caddygeeSrvBin string
+	caddygeeCLIBin string
 	moduleRoot     string
 	onceBuild      sync.Once
 	buildErr       error
@@ -63,6 +64,14 @@ func buildBinaries(t *testing.T) {
 		buildOut, err = buildCmd.CombinedOutput()
 		if err != nil {
 			buildErr = fmt.Errorf("building caddygee-server: %w\n%s", err, buildOut)
+			return
+		}
+		caddygeeCLIBin = filepath.Join(tmp, "caddygee-cli")
+		buildCmd = exec.Command("go", "build", "-o", caddygeeCLIBin, "./cmd/caddygee")
+		buildCmd.Dir = moduleRoot
+		buildOut, err = buildCmd.CombinedOutput()
+		if err != nil {
+			buildErr = fmt.Errorf("building caddygee-cli: %w\n%s", err, buildOut)
 			return
 		}
 		t.Logf("binaries built")

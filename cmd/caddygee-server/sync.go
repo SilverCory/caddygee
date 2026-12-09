@@ -4,9 +4,11 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"log"
+	"net/http"
 	"os"
 	"path/filepath"
 	"sort"
@@ -16,6 +18,7 @@ import (
 	"cloud.google.com/go/storage"
 	"google.golang.org/api/iterator"
 
+	"caddygee/internal/deployclient"
 	"caddygee/internal/transpiler"
 )
 
@@ -109,15 +112,9 @@ func (s *deployServer) listFragmentAttrs(ctx context.Context) ([]*storage.Object
 }
 
 func (s *deployServer) readFragments(ctx context.Context, attrs []*storage.ObjectAttrs) (map[string]string, error) {
-	bkt := s.gcs.Bucket(s.bucket)
 	result := make(map[string]string, len(attrs))
 	for _, a := range attrs {
-		rc, err := bkt.Object(a.Name).NewReader(ctx)
-		if err != nil {
-			return nil, fmt.Errorf("reading %s: %w", a.Name, err)
-		}
-		data, err := io.ReadAll(rc)
-		rc.Close()
+		data, err := s.readObject(ctx, a.Name)
 		if err != nil {
 			return nil, fmt.Errorf("reading %s: %w", a.Name, err)
 		}
@@ -157,4 +154,47 @@ func mergeFragmentMap(fragments map[string]string, opts transpiler.Options) (str
 		}
 	}
 	return transpiler.MergeFragments(tmpDir, opts)
+}
+
+// listCallerFragments writes the caller's stored fragments as a
+// deployclient.ListResponse, sorted by name.
+func (s *deployServer) listCallerFragments(w http.ResponseWriter, r *http.Request, projectID string) {
+	ctx := r.Context()
+	prefix := projectID + "/"
+	resp := deployclient.ListResponse{Fragments: []deployclient.Fragment{}}
+	it := s.gcs.Bucket(s.bucket).Objects(ctx, &storage.Query{Prefix: prefix})
+	for {
+		attrs, err := it.Next()
+		if err == iterator.Done {
+			break
+		}
+		if err != nil {
+			log.Printf("listing fragments for %s: %v", projectID, err)
+			http.Error(w, "listing fragments failed", http.StatusInternalServerError)
+			return
+		}
+		name, ok := strings.CutSuffix(strings.TrimPrefix(attrs.Name, prefix), ".caddyfile")
+		if !ok || !deployclient.ServiceNameRE.MatchString(name) {
+			continue
+		}
+		data, err := s.readObject(ctx, attrs.Name)
+		if err != nil {
+			log.Printf("reading %s: %v", attrs.Name, err)
+			http.Error(w, "reading fragments failed", http.StatusInternalServerError)
+			return
+		}
+		resp.Fragments = append(resp.Fragments, deployclient.Fragment{Name: name, SHA256: deployclient.Hash(data)})
+	}
+	sort.Slice(resp.Fragments, func(i, j int) bool { return resp.Fragments[i].Name < resp.Fragments[j].Name })
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(resp)
+}
+
+func (s *deployServer) readObject(ctx context.Context, name string) ([]byte, error) {
+	rc, err := s.gcs.Bucket(s.bucket).Object(name).NewReader(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	return io.ReadAll(rc)
 }
