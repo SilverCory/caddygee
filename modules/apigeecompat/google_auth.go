@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"sync"
 
 	"github.com/caddyserver/caddy/v2"
 	"github.com/caddyserver/caddy/v2/caddyconfig/caddyfile"
@@ -27,7 +28,8 @@ func init() {
 // Token acquisition uses Application Default Credentials (ADC): the standard
 // Google auth chain (GOOGLE_APPLICATION_CREDENTIALS env var, gcloud login,
 // GCE/GKE metadata server). Tokens are cached and auto-refreshed by the
-// underlying TokenSource.
+// underlying TokenSource, which is created on the first request: on a metadata
+// server, creating it fetches a token, and validating a config must not need one.
 type GoogleAuth struct {
 	// Audience is the target URL audience for the ID token (typically the
 	// Cloud Run service URL, e.g. "https://my-service-abc123-nw.a.run.app").
@@ -51,12 +53,38 @@ func (g *GoogleAuth) Provision(ctx caddy.Context) error {
 	if g.Audience == "" {
 		return fmt.Errorf("google_auth: audience is required")
 	}
-	ts, err := idtoken.NewTokenSource(context.Background(), g.Audience)
-	if err != nil {
-		return fmt.Errorf("google_auth: creating token source for %q: %w", g.Audience, err)
-	}
-	g.tokenSource = ts
+	g.tokenSource = &lazyTokenSource{audience: g.Audience, create: newIDTokenSource}
 	return nil
+}
+
+// newIDTokenSource is replaced in tests.
+var newIDTokenSource = func(ctx context.Context, audience string) (oauth2.TokenSource, error) {
+	return idtoken.NewTokenSource(ctx, audience)
+}
+
+// lazyTokenSource creates its underlying token source on the first Token call.
+// A failed creation is retried on the next call.
+type lazyTokenSource struct {
+	audience string
+	create   func(context.Context, string) (oauth2.TokenSource, error)
+
+	mu sync.Mutex
+	ts oauth2.TokenSource
+}
+
+func (l *lazyTokenSource) Token() (*oauth2.Token, error) {
+	l.mu.Lock()
+	if l.ts == nil {
+		ts, err := l.create(context.Background(), l.audience)
+		if err != nil {
+			l.mu.Unlock()
+			return nil, fmt.Errorf("creating token source: %w", err)
+		}
+		l.ts = ts
+	}
+	ts := l.ts
+	l.mu.Unlock()
+	return ts.Token()
 }
 
 // ServeHTTP fetches a fresh (or cached) ID token and sets the Authorization header.

@@ -208,8 +208,12 @@ request. Required before `reverse_proxy` when targeting private Cloud Run servic
 google_auth https://my-service-abc123-nw.a.run.app
 ```
 
-The token is cached and refreshed automatically before expiry. Requires a service
-account — will fail with user credentials locally.
+The token is cached and refreshed automatically before expiry. The token source is
+created on the first request, not at provisioning: on a metadata server, creating it
+fetches a token, and validating a config (`caddy validate`, the `/deploy` gates, a
+Cloud Build step) must not need one. Serving requests needs a service account; with
+user credentials the first request fails. `service_callout` with an `Audience` works
+the same way.
 
 ---
 
