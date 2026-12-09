@@ -214,7 +214,9 @@ func mapProxyEndpointRoutes(ep apigee.ProxyEndpoint, bundle *apigee.Bundle, opts
 				route.Matcher.Paths[j] = base + p
 			}
 			if len(route.Matcher.Paths) == 0 {
-				route.Matcher.Paths = []string{base + "/*"}
+				// Apigee's BasePath matches the bare base path as well as its
+				// subpaths, so /ola must reach the flow, not just /ola/*.
+				route.Matcher.Paths = []string{base, base + "/*"}
 			}
 			// Strip the base path before forwarding to the upstream (Apigee
 			// passes only the pathsuffix to the backend, not the full path).
