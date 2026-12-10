@@ -131,9 +131,6 @@ func newEnv() *env {
 func (e *env) sync(t *testing.T, apis []API, opts Options) string {
 	t.Helper()
 	var out bytes.Buffer
-	if opts.Environment == "" {
-		opts.Environment = "preview"
-	}
 	if err := Sync(context.Background(), e.store, e.secrets, apis, opts, &out); err != nil {
 		t.Fatalf("Sync: %v\n%s", err, out.String())
 	}
@@ -148,7 +145,7 @@ func bff(rotation int64, enabled bool, readers ...string) Consumer {
 	if len(readers) == 0 {
 		readers = []string{"serviceAccount:bff@p.iam.gserviceaccount.com"}
 	}
-	return Consumer{Name: "bff", Environments: []string{"preview"}, Readers: readers, Rotation: rotation, Enabled: enabled}
+	return Consumer{Name: "bff", Readers: readers, Rotation: rotation, Enabled: enabled}
 }
 
 const bffApp, bffSecret = "ola-api_bff", "apikey_ola-api_bff"
@@ -232,11 +229,11 @@ func TestSyncUpdatesReaders(t *testing.T) {
 	}
 }
 
-func TestSyncOtherEnvironmentIgnored(t *testing.T) {
+func TestSyncEmptyFileKeepsProduct(t *testing.T) {
 	e := newEnv()
-	e.sync(t, olaAPI(bff(1, true)), Options{Environment: "prod"})
+	e.sync(t, olaAPI(), Options{Prune: true})
 	if len(e.store.apps) != 0 || len(e.secrets.secrets) != 0 {
-		t.Errorf("created apps %v secrets %v for an environment not listed", e.store.apps, e.secrets.secrets)
+		t.Errorf("created apps %v secrets %v with no consumers", e.store.apps, e.secrets.secrets)
 	}
 	if _, ok := e.store.products["ola-api"]; !ok {
 		t.Error("product not created")
@@ -302,7 +299,7 @@ func TestSyncRefusesUnmanagedApp(t *testing.T) {
 	e := newEnv()
 	e.store.apps[bffApp] = App{Name: "someone else's"}
 	var out bytes.Buffer
-	err := Sync(context.Background(), e.store, e.secrets, olaAPI(bff(1, true)), Options{Environment: "preview"}, &out)
+	err := Sync(context.Background(), e.store, e.secrets, olaAPI(bff(1, true)), Options{}, &out)
 	if err == nil || !strings.Contains(out.String(), "remove it or rename the consumer") {
 		t.Fatalf("err = %v, out:\n%s", err, out.String())
 	}
@@ -315,7 +312,7 @@ func TestSyncSecretFailureLeavesNoUsableKey(t *testing.T) {
 	e := newEnv()
 	e.secrets.failAdd = true
 	var out bytes.Buffer
-	if err := Sync(context.Background(), e.store, e.secrets, olaAPI(bff(1, true)), Options{Environment: "preview"}, &out); err == nil {
+	if err := Sync(context.Background(), e.store, e.secrets, olaAPI(bff(1, true)), Options{}, &out); err == nil {
 		t.Fatal("want an error")
 	}
 	if len(e.store.keys) != 0 || len(e.store.apps) != 0 {

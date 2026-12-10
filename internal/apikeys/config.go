@@ -1,12 +1,13 @@
-// Package apikeys syncs API products, apps and keys from consumers.yaml files
-// into the Firestore collections verify_api_key reads, and keeps each key in
-// Secret Manager for the consumers allowed to read it.
+// Package apikeys syncs API products, apps and keys from a consumers file in
+// each proxy folder into the Firestore collections verify_api_key reads, and
+// keeps each key in Secret Manager for the consumers allowed to read it.
 package apikeys
 
 import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -20,8 +21,9 @@ import (
 	"caddygee/internal/apigee"
 )
 
-// FileName is the file read from each proxy folder.
-const FileName = "consumers.yaml"
+// DefaultFileName is the consumers file read from each proxy folder when no
+// other name is given. Callers with one file per environment pass their own.
+const DefaultFileName = "consumers.yaml"
 
 var (
 	nameRE   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
@@ -34,10 +36,9 @@ type file struct {
 		Quota string `yaml:"quota"`
 	} `yaml:"product"`
 	Consumers map[string]struct {
-		Environments []string `yaml:"environments"`
-		Readers      []string `yaml:"readers"`
-		Rotation     int64    `yaml:"rotation"`
-		Enabled      *bool    `yaml:"enabled"`
+		Readers  []string `yaml:"readers"`
+		Rotation int64    `yaml:"rotation"`
+		Enabled  *bool    `yaml:"enabled"`
 	} `yaml:"consumers"`
 }
 
@@ -53,11 +54,10 @@ type API struct {
 
 // Consumer is one app holding one key for an API.
 type Consumer struct {
-	Name         string
-	Environments []string
-	Readers      []string
-	Rotation     int64
-	Enabled      bool
+	Name     string
+	Readers  []string
+	Rotation int64
+	Enabled  bool
 }
 
 // AppID is the Firestore apps document ID. Names can't contain "_", so the
@@ -67,10 +67,13 @@ func AppID(api, consumer string) string { return api + "_" + consumer }
 // SecretID is the Secret Manager secret holding the app's key.
 func SecretID(appID string) string { return "apikey_" + appID }
 
-// Load reads <dir>/<api>/consumers.yaml for every proxy that has one, taking
-// the product's base paths from the proxy's bundle in <dir>/<api>/apiproxy.
-// It reports every invalid file, not just the first.
-func Load(dir string) ([]API, error) {
+// Load reads <dir>/<api>/<fileName> for every proxy that has one, taking the
+// product's base paths from the proxy's bundle in <dir>/<api>/apiproxy. It
+// reports every invalid file, not just the first.
+func Load(dir, fileName string) ([]API, error) {
+	if fileName == "" || filepath.Base(fileName) != fileName || strings.HasPrefix(fileName, ".") {
+		return nil, fmt.Errorf("file name %q must be a plain file name, such as %s", fileName, DefaultFileName)
+	}
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, err
@@ -83,7 +86,7 @@ func Load(dir string) ([]API, error) {
 		if !e.IsDir() {
 			continue
 		}
-		path := filepath.Join(dir, e.Name(), FileName)
+		path := filepath.Join(dir, e.Name(), fileName)
 		b, err := os.ReadFile(path)
 		if errors.Is(err, os.ErrNotExist) {
 			continue
@@ -113,7 +116,7 @@ func parse(name string, b []byte) (API, error) {
 	var f file
 	dec := yaml.NewDecoder(bytes.NewReader(b))
 	dec.KnownFields(true)
-	if err := dec.Decode(&f); err != nil {
+	if err := dec.Decode(&f); err != nil && !errors.Is(err, io.EOF) {
 		return api, err
 	}
 
@@ -140,14 +143,6 @@ func parse(name string, b []byte) (API, error) {
 		if !nameRE.MatchString(n) {
 			errs = append(errs, fmt.Errorf("%s: consumer names must be lowercase letters, digits and hyphens", where))
 		}
-		if len(c.Environments) == 0 {
-			errs = append(errs, fmt.Errorf("%s: environments is required", where))
-		}
-		for _, env := range c.Environments {
-			if !nameRE.MatchString(env) {
-				errs = append(errs, fmt.Errorf("%s: environment %q must be lowercase letters, digits and hyphens", where, env))
-			}
-		}
 		if len(c.Readers) == 0 {
 			errs = append(errs, fmt.Errorf("%s: readers is required, or nobody can read the key", where))
 		}
@@ -159,14 +154,12 @@ func parse(name string, b []byte) (API, error) {
 		if c.Rotation < 0 {
 			errs = append(errs, fmt.Errorf("%s: rotation must be 1 or more", where))
 		}
-		cons := Consumer{
-			Name:         n,
-			Environments: c.Environments,
-			Readers:      sortedUnique(c.Readers),
-			Rotation:     max(c.Rotation, 1),
-			Enabled:      c.Enabled == nil || *c.Enabled,
-		}
-		api.Consumers = append(api.Consumers, cons)
+		api.Consumers = append(api.Consumers, Consumer{
+			Name:     n,
+			Readers:  sortedUnique(c.Readers),
+			Rotation: max(c.Rotation, 1),
+			Enabled:  c.Enabled == nil || *c.Enabled,
+		})
 	}
 	return api, errors.Join(errs...)
 }

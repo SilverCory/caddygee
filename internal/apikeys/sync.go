@@ -6,7 +6,6 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"encoding/hex"
-	"errors"
 	"fmt"
 	"io"
 	"slices"
@@ -15,7 +14,7 @@ import (
 
 // ManagedBy marks the Firestore documents Sync owns. Documents without it are
 // never changed or removed, except products, which carry no secrets and are
-// taken over when a consumers.yaml names them.
+// taken over when a consumers file names them.
 const ManagedBy = "caddygee-cli apikeys"
 
 // Product is an api_products document.
@@ -77,9 +76,8 @@ type Secrets interface {
 
 // Options controls Sync.
 type Options struct {
-	Environment string
-	// Prune removes managed apps, keys, secrets and products that no
-	// consumers.yaml asks for in Environment.
+	// Prune removes managed apps, keys, secrets and products that apis
+	// doesn't list.
 	Prune  bool
 	DryRun bool
 }
@@ -107,13 +105,11 @@ type syncer struct {
 	newKey  func() (string, error)
 }
 
-// Sync makes the Firestore documents and secrets for opts.Environment match
-// apis. It reports each change to out and carries on after a failure,
+// Sync makes the Firestore documents and secrets match apis. Each project is
+// one environment, so apis should come from that environment's consumers
+// files. It reports each change to out and carries on after a failure,
 // returning an error if any change failed.
 func Sync(ctx context.Context, store Store, secrets Secrets, apis []API, opts Options, out io.Writer) error {
-	if opts.Environment == "" {
-		return errors.New("environment is required")
-	}
 	s := &syncer{store: store, secrets: secrets, opts: opts, out: out, newKey: NewKey}
 	return s.run(ctx, apis)
 }
@@ -133,9 +129,6 @@ func (s *syncer) run(ctx context.Context, apis []API) error {
 		wantProducts[api.Name] = true
 		report(s.syncProduct(ctx, api))
 		for _, c := range api.Consumers {
-			if !slices.Contains(c.Environments, s.opts.Environment) {
-				continue
-			}
 			id := AppID(api.Name, c.Name)
 			wantApps[id] = true
 			report(s.syncApp(ctx, api.Name, id, c))
@@ -334,7 +327,7 @@ func (s *syncer) setReaders(ctx context.Context, secretID string, want []string)
 
 func (s *syncer) removeApp(ctx context.Context, id string, app App) error {
 	if !s.opts.Prune {
-		s.logf("app %s: not in any consumers.yaml for %s; --prune removes it", id, s.opts.Environment)
+		s.logf("app %s: not in any consumers file; --prune removes it", id)
 		return nil
 	}
 	s.logf("app %s: remove, with its key and secret %s", id, app.Secret)
@@ -359,7 +352,7 @@ func (s *syncer) removeApp(ctx context.Context, id string, app App) error {
 
 func (s *syncer) removeProduct(ctx context.Context, id string) error {
 	if !s.opts.Prune {
-		s.logf("product %s: not in any consumers.yaml; --prune removes it", id)
+		s.logf("product %s: not in any consumers file; --prune removes it", id)
 		return nil
 	}
 	s.logf("product %s: remove", id)

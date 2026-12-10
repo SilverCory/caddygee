@@ -64,7 +64,7 @@ func TestAPIKeys_SyncThenVerify(t *testing.T) {
 	defer fs.Close()
 
 	consumer := func(name string) apikeys.Consumer {
-		return apikeys.Consumer{Name: name, Environments: []string{"test"}, Readers: []string{"user:a@example.com"}, Rotation: 1, Enabled: true}
+		return apikeys.Consumer{Name: name, Readers: []string{"user:a@example.com"}, Rotation: 1, Enabled: true}
 	}
 	apis := []apikeys.API{
 		{Name: "ola-api", BasePaths: []string{"/ola"}, Consumers: []apikeys.Consumer{consumer("app")}},
@@ -72,7 +72,7 @@ func TestAPIKeys_SyncThenVerify(t *testing.T) {
 	}
 	secrets := &memSecrets{versions: map[string][]string{}, readers: map[string][]string{}}
 	var out bytes.Buffer
-	if err := apikeys.Sync(ctx, apikeys.NewFirestoreStore(fs), secrets, apis, apikeys.Options{Environment: "test"}, &out); err != nil {
+	if err := apikeys.Sync(ctx, apikeys.NewFirestoreStore(fs), secrets, apis, apikeys.Options{}, &out); err != nil {
 		t.Fatalf("sync: %v\n%s", err, out.String())
 	}
 	t.Log(out.String())
@@ -81,7 +81,7 @@ func TestAPIKeys_SyncThenVerify(t *testing.T) {
 
 	// A second sync against real Firestore finds nothing to change.
 	out.Reset()
-	if err := apikeys.Sync(ctx, apikeys.NewFirestoreStore(fs), secrets, apis, apikeys.Options{Environment: "test"}, &out); err != nil || out.Len() != 0 {
+	if err := apikeys.Sync(ctx, apikeys.NewFirestoreStore(fs), secrets, apis, apikeys.Options{}, &out); err != nil || out.Len() != 0 {
 		t.Fatalf("second sync: err %v, changes:\n%s", err, out.String())
 	}
 

@@ -14,33 +14,35 @@ import (
 func apikeysCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "apikeys",
-		Short: "Manage API products, apps and keys from consumers.yaml files",
-		Long: `Each proxy folder <dir>/<api> may hold a consumers.yaml naming the
-consumers that get a key for that API, in which environments, and who can read
-each key. See docs/api-keys.md.`,
+		Short: "Manage API products, apps and keys from a consumers file in each proxy folder",
+		Long: `Each proxy folder <dir>/<api> may hold a consumers file (--file, default
+consumers.yaml) naming the consumers that get a key for that API and who can
+read each key. Keep one file per environment, e.g. consumers-prod.yaml, and
+pass that environment's name. See docs/api-keys.md.`,
 	}
 	cmd.AddCommand(apikeysValidateCmd(), apikeysSyncCmd())
 	return cmd
 }
 
 func apikeysValidateCmd() *cobra.Command {
-	var dir string
+	var dir, file string
 	cmd := &cobra.Command{
 		Use:          "validate",
-		Short:        "Check every consumers.yaml under --dir without touching any cloud resource",
+		Short:        "Check every consumers file named --file under --dir without touching any cloud resource",
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
-			apis, err := apikeys.Load(dir)
+			apis, err := apikeys.Load(dir, file)
 			if err != nil {
 				return err
 			}
 			for _, api := range apis {
-				fmt.Fprintf(cmd.OutOrStdout(), "%s: %d consumer(s), base paths %v\n", api.Name, len(api.Consumers), api.BasePaths)
+				fmt.Fprintf(cmd.OutOrStdout(), "%s/%s: %d consumer(s), base paths %v\n", api.Name, file, len(api.Consumers), api.BasePaths)
 			}
 			return nil
 		},
 	}
 	cmd.Flags().StringVarP(&dir, "dir", "d", "", "Directory of proxy folders, each <api>/apiproxy (required)")
+	cmd.Flags().StringVarP(&file, "file", "f", apikeys.DefaultFileName, "Consumers file name read from each proxy folder")
 	_ = cmd.MarkFlagRequired("dir")
 	return cmd
 }
@@ -48,7 +50,7 @@ func apikeysValidateCmd() *cobra.Command {
 func apikeysSyncCmd() *cobra.Command {
 	var (
 		dir            string
-		environment    string
+		file           string
 		project        string
 		database       string
 		secretLocation string
@@ -57,15 +59,15 @@ func apikeysSyncCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "sync",
-		Short: "Make one environment's API products, apps, keys and key secrets match consumers.yaml",
-		Long: `For every consumer listed for --environment, creates its app and a key,
+		Short: "Make a project's API products, apps, keys and key secrets match the consumers files",
+		Long: `For every consumer in <dir>/<api>/<--file>, creates its app and a key,
 stores the key in the Secret Manager secret apikey_<api>_<consumer>, and grants
 the consumer's readers roles/secretmanager.secretAccessor on it. Raising a
 consumer's rotation mints a new key and revokes the old one. enabled: false
 revokes the key but keeps the secret.
 
 Documents this command didn't create are never changed or removed, except an
-api_products document, which is taken over when a consumers.yaml names it.
+api_products document, which is taken over when a consumers file names it.
 
 Uses Application Default Credentials. They need roles/datastore.user on the
 Firestore project, and on the secrets: create, IAM policy and version access.`,
@@ -74,7 +76,7 @@ Firestore project, and on the secrets: create, IAM policy and version access.`,
 			if secretLocation == "" {
 				return errors.New("--secret-location is required")
 			}
-			apis, err := apikeys.Load(dir)
+			apis, err := apikeys.Load(dir, file)
 			if err != nil {
 				return err
 			}
@@ -92,19 +94,19 @@ Firestore project, and on the secrets: create, IAM policy and version access.`,
 				apikeys.NewFirestoreStore(fs),
 				apikeys.NewSecretManager(sm, project, secretLocation),
 				apis,
-				apikeys.Options{Environment: environment, Prune: prune, DryRun: dryRun},
+				apikeys.Options{Prune: prune, DryRun: dryRun},
 				cmd.OutOrStdout())
 		},
 	}
 	f := cmd.Flags()
 	f.StringVarP(&dir, "dir", "d", "", "Directory of proxy folders, each <api>/apiproxy (required)")
-	f.StringVar(&environment, "environment", "", "Environment name matched against each consumer's environments (required)")
+	f.StringVarP(&file, "file", "f", apikeys.DefaultFileName, "Consumers file name read from each proxy folder, e.g. consumers-prod.yaml")
 	f.StringVar(&project, "project", "", "Project holding caddygee's Firestore database and the key secrets (required)")
 	f.StringVar(&database, "database", "(default)", "Firestore database; must match caddygee's FIRESTORE_DATABASE_ID")
 	f.StringVar(&secretLocation, "secret-location", "", "Region new key secrets are replicated to (required)")
-	f.BoolVar(&prune, "prune", false, "Remove apps, keys, secrets and products this command created that no consumers.yaml asks for")
+	f.BoolVar(&prune, "prune", false, "Remove apps, keys, secrets and products this command created that no consumers file lists")
 	f.BoolVar(&dryRun, "dry-run", false, "Print the changes without making them; still reads Firestore and Secret Manager")
-	for _, name := range []string{"dir", "environment", "project"} {
+	for _, name := range []string{"dir", "project"} {
 		_ = cmd.MarkFlagRequired(name)
 	}
 	return cmd
