@@ -1,0 +1,74 @@
+# API keys
+
+`caddygee-cli apikeys` manages the Firestore documents [`verify_api_key`](policies.md#verify_api_key) reads, from a file kept next to each proxy bundle. Each key goes into its own Secret Manager secret, which only the consumers listed in the file can read. Keys never appear in git, in logs or in Terraform state.
+
+## The file
+
+`<dir>/<api>/api-keys.yaml`, beside `<dir>/<api>/apiproxy`:
+
+```yaml
+product:
+  quota: 200/minute        # optional; sets the product's quota flow variables
+consumers:
+  app-bff:
+    environments: [preview, preprod]
+    readers:
+      - serviceAccount:bff@my-project.iam.gserviceaccount.com
+  ola-john:
+    environments: [preview]
+    readers: [user:john@example.com]
+    rotation: 2            # raise to replace the key
+    enabled: false         # revokes the key, keeps the secret
+```
+
+| Field | Required | Default | Notes |
+|---|---|---|---|
+| `product.quota` | No | none | `<limit>/<minute\|hour\|day>`. Read by a `Quota` policy through the `verifyapikey.*` flow variables |
+| `consumers.<name>` | — | — | Lowercase letters, digits and hyphens. One app, and one key, per API |
+| `environments` | Yes | — | The environments, as passed to `--environment`, that get a key |
+| `readers` | Yes | — | IAM members granted `roles/secretmanager.secretAccessor` on the key's secret. The list replaces the secret's accessors |
+| `rotation` | No | `1` | Raising it mints a new key and revokes the old one at once |
+| `enabled` | No | `true` | `false` revokes the key. Setting it back to `true` restores the same key |
+
+The product's `base_paths` come from the bundle's proxy endpoints, so a key only works on its own proxy.
+
+## What `sync` writes
+
+| Thing | ID | Contents |
+|---|---|---|
+| Product | `api_products/<api>` | Base paths and quota |
+| App | `apps/<api>_<consumer>` | Status, product, the key's hash, rotation, secret name |
+| Key | `api_keys/<sha256 of key>` | App ID, enabled |
+| Secret | `apikey_<api>_<consumer>` | The key, one version per rotation |
+
+Every document carries `managed_by: caddygee-cli apikeys`. `sync` never changes or removes a document without it, with one exception: an existing `api_products/<api>` is taken over, because products hold no secrets. An unmanaged app with the same ID fails that consumer, and the rest carry on.
+
+Consumers and products that no file asks for in the environment are listed, and removed only with `--prune`: the app, its key and its secret are deleted.
+
+The gateway caches keys, apps and products for 5 minutes, so a revoked or rotated key keeps working for up to 5 minutes.
+
+## Running it
+
+```sh
+caddygee-cli apikeys validate --dir proxies
+
+caddygee-cli apikeys sync --dir proxies --environment preview \
+  --project my-project --secret-location us-east4 --prune --dry-run
+```
+
+`sync` uses Application Default Credentials. It reports each change, carries on after a failure, and exits non-zero if any failed. `--dry-run` still reads Firestore and Secret Manager.
+
+A consumer reads its key with:
+
+```sh
+gcloud secrets versions access latest --project my-project --secret apikey_ola-api_app-bff
+```
+
+## Permissions
+
+| On | Role | Why |
+|---|---|---|
+| The project | `roles/datastore.user` | Reads and writes the documents |
+| The project | `roles/secretmanager.admin`, with the condition below | Creates `apikey_*` secrets, adds versions and sets readers, without access to the project's other secrets |
+
+The condition is `resource.name.startsWith("projects/<project number>/secrets/apikey_")`. It must use the project number, not the project ID.

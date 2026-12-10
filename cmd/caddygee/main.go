@@ -25,6 +25,7 @@ func rootCmd() *cobra.Command {
 	root.AddCommand(validateCmd())
 	root.AddCommand(mergeCmd())
 	root.AddCommand(deployCmd())
+	root.AddCommand(apikeysCmd())
 	return root
 }
 

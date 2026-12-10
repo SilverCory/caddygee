@@ -47,7 +47,7 @@ When `firestore_app` is configured:
 }
 ```
 
-**`api_products/{product_id}`** — the request path must start with one of `base_paths` (empty matches any path):
+**`api_products/{product_id}`** — the request path must be at or under one of `base_paths`, as sent or after a rewrite (empty matches any path; see [`verify_api_key`](#verify_api_key)):
 ```json
 {
     "name":           "my-product",
@@ -453,8 +453,11 @@ On success, writes flow variables for downstream policies such as `quota`:
 On failure, returns `401` with an Apigee-style fault: `oauth.v2.MissingAPIKey`
 when no key is sent, `oauth.v2.InvalidAPIKey` otherwise.
 
-The path checked against `base_paths` is the path at the point the policy runs,
-so it reflects any earlier `uri` rewrite in the route.
+A product covers a request when the path the client sent, or the path after
+any earlier `uri` rewrite in the route, is at or under one of its `base_paths`
+on a segment boundary: `/ola` covers `/ola` and `/ola/health` but not `/olaf`.
+Checking the path as sent lets a product name its proxy's base path even though
+transpiled routes strip it before this policy runs.
 
 ```caddyfile
 verify_api_key {

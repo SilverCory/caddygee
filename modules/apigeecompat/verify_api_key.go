@@ -31,7 +31,8 @@ func init() {
 //  1. Resolve raw key from the request via APIKeyRef
 //  2. Lookup api_keys/{sha256(key)} → app_id, enabled
 //  3. Lookup apps/{app_id} → status, product_ids, developer_id
-//  4. Find first api_products/{product_id} whose base_paths cover the request path
+//  4. Find first api_products/{product_id} whose base_paths cover the request
+//     path, as sent or after any earlier rewrite (see productCovers)
 //  5. Write flow variables and call next handler
 //
 // Without Firestore configured the module is fail-closed by default (503).
@@ -175,7 +176,7 @@ func (v *VerifyAPIKey) ServeHTTP(w http.ResponseWriter, r *http.Request, next ca
 	}
 
 	// Step 3: product lookup — find first product whose base_paths cover this request.
-	product, productID, err := v.findMatchingProduct(r.Context(), app.ProductIDs, r.URL.Path)
+	product, productID, err := v.findMatchingProduct(r.Context(), app.ProductIDs, requestPaths(r))
 	if err != nil {
 		v.logger.Error("verify_api_key: product Firestore lookup failed",
 			zap.String("error", err.Error()))
@@ -296,9 +297,9 @@ func (v *VerifyAPIKey) lookupProduct(ctx context.Context, productID string) (*pr
 	return &doc, nil
 }
 
-// findMatchingProduct returns the first product in productIDs whose base_paths
-// cover requestPath, plus the matching product ID. Empty base_paths means any path.
-func (v *VerifyAPIKey) findMatchingProduct(ctx context.Context, productIDs []string, requestPath string) (*productDoc, string, error) {
+// findMatchingProduct returns the first product in productIDs that covers one
+// of paths, plus the matching product ID.
+func (v *VerifyAPIKey) findMatchingProduct(ctx context.Context, productIDs []string, paths []string) (*productDoc, string, error) {
 	for _, id := range productIDs {
 		prod, err := v.lookupProduct(ctx, id)
 		if err != nil {
@@ -307,13 +308,8 @@ func (v *VerifyAPIKey) findMatchingProduct(ctx context.Context, productIDs []str
 		if prod == nil {
 			continue
 		}
-		if len(prod.BasePaths) == 0 {
+		if productCovers(prod.BasePaths, paths) {
 			return prod, id, nil
-		}
-		for _, bp := range prod.BasePaths {
-			if strings.HasPrefix(requestPath, bp) {
-				return prod, id, nil
-			}
 		}
 	}
 	return nil, "", nil
@@ -381,3 +377,32 @@ var (
 
 // UnmarshalCaddyfile satisfies the interface.
 func (v *VerifyAPIKey) UnmarshalCaddyfile(d *caddyfile.Dispenser) error { return nil }
+
+// requestPaths returns the current request path and, if an earlier handler
+// rewrote it (e.g. uri strip_prefix), the path the client sent.
+func requestPaths(r *http.Request) []string {
+	paths := []string{r.URL.Path}
+	if orig, ok := r.Context().Value(caddyhttp.OriginalRequestCtxKey).(http.Request); ok && orig.URL != nil && orig.URL.Path != r.URL.Path {
+		paths = append(paths, orig.URL.Path)
+	}
+	return paths
+}
+
+// productCovers reports whether any of paths is at or under one of basePaths,
+// on a segment boundary. Empty basePaths covers every path. Checking the path
+// the client sent lets a product name its proxy's base path even though the
+// route strips it before this policy runs.
+func productCovers(basePaths, paths []string) bool {
+	if len(basePaths) == 0 {
+		return true
+	}
+	for _, bp := range basePaths {
+		bp = strings.TrimSuffix(bp, "/")
+		for _, p := range paths {
+			if bp == "" || p == bp || strings.HasPrefix(p, bp+"/") {
+				return true
+			}
+		}
+	}
+	return false
+}
