@@ -4,7 +4,7 @@
 
 ## The file
 
-`<dir>/<api>/api-keys.yaml`, beside `<dir>/<api>/apiproxy`:
+`<dir>/<api>/consumers.yaml`, beside `<dir>/<api>/apiproxy`:
 
 ```yaml
 product:

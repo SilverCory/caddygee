@@ -59,7 +59,7 @@ consumers:
 		t.Fatal(err)
 	}
 	if len(apis) != 1 {
-		t.Fatalf("got %d APIs, want 1 (folders without api-keys.yaml are skipped)", len(apis))
+		t.Fatalf("got %d APIs, want 1 (folders without consumers.yaml are skipped)", len(apis))
 	}
 	api := apis[0]
 	if api.Name != "ola-api" || !slices.Equal(api.BasePaths, []string{"/ola"}) {

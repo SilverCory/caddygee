@@ -1,4 +1,4 @@
-// Package apikeys syncs API products, apps and keys from api-keys.yaml files
+// Package apikeys syncs API products, apps and keys from consumers.yaml files
 // into the Firestore collections verify_api_key reads, and keeps each key in
 // Secret Manager for the consumers allowed to read it.
 package apikeys
@@ -21,7 +21,7 @@ import (
 )
 
 // FileName is the file read from each proxy folder.
-const FileName = "api-keys.yaml"
+const FileName = "consumers.yaml"
 
 var (
 	nameRE   = regexp.MustCompile(`^[a-z0-9][a-z0-9-]*$`)
@@ -67,7 +67,7 @@ func AppID(api, consumer string) string { return api + "_" + consumer }
 // SecretID is the Secret Manager secret holding the app's key.
 func SecretID(appID string) string { return "apikey_" + appID }
 
-// Load reads <dir>/<api>/api-keys.yaml for every proxy that has one, taking
+// Load reads <dir>/<api>/consumers.yaml for every proxy that has one, taking
 // the product's base paths from the proxy's bundle in <dir>/<api>/apiproxy.
 // It reports every invalid file, not just the first.
 func Load(dir string) ([]API, error) {

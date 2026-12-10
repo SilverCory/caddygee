@@ -15,7 +15,7 @@ import (
 
 // ManagedBy marks the Firestore documents Sync owns. Documents without it are
 // never changed or removed, except products, which carry no secrets and are
-// taken over when an api-keys.yaml names them.
+// taken over when a consumers.yaml names them.
 const ManagedBy = "caddygee-cli apikeys"
 
 // Product is an api_products document.
@@ -79,7 +79,7 @@ type Secrets interface {
 type Options struct {
 	Environment string
 	// Prune removes managed apps, keys, secrets and products that no
-	// api-keys.yaml asks for in Environment.
+	// consumers.yaml asks for in Environment.
 	Prune  bool
 	DryRun bool
 }
@@ -334,7 +334,7 @@ func (s *syncer) setReaders(ctx context.Context, secretID string, want []string)
 
 func (s *syncer) removeApp(ctx context.Context, id string, app App) error {
 	if !s.opts.Prune {
-		s.logf("app %s: not in any api-keys.yaml for %s; --prune removes it", id, s.opts.Environment)
+		s.logf("app %s: not in any consumers.yaml for %s; --prune removes it", id, s.opts.Environment)
 		return nil
 	}
 	s.logf("app %s: remove, with its key and secret %s", id, app.Secret)
@@ -359,7 +359,7 @@ func (s *syncer) removeApp(ctx context.Context, id string, app App) error {
 
 func (s *syncer) removeProduct(ctx context.Context, id string) error {
 	if !s.opts.Prune {
-		s.logf("product %s: not in any api-keys.yaml; --prune removes it", id)
+		s.logf("product %s: not in any consumers.yaml; --prune removes it", id)
 		return nil
 	}
 	s.logf("product %s: remove", id)

@@ -137,11 +137,11 @@ Deploys a directory of fragments to a caddygee `/deploy` endpoint. See [Deployin
 
 ### `caddygee-cli apikeys`
 
-Manages API products, apps and keys from an `api-keys.yaml` in each proxy folder. `validate` checks the files offline; `sync` applies one environment to Firestore and Secret Manager. See [API keys](docs/api-keys.md).
+Manages API products, apps and keys from a `consumers.yaml` in each proxy folder. `validate` checks the files offline; `sync` applies one environment to Firestore and Secret Manager. See [API keys](docs/api-keys.md).
 
 | Flag (`sync`) | Default | Description |
 |------|---------|-------------|
-| `--dir` | required | Directory of proxy folders, each `<api>/apiproxy` with an optional `<api>/api-keys.yaml` |
+| `--dir` | required | Directory of proxy folders, each `<api>/apiproxy` with an optional `<api>/consumers.yaml` |
 | `--environment` | required | Matched against each consumer's `environments` |
 | `--project` | required | Project with caddygee's Firestore database and the key secrets |
 | `--database` | `(default)` | Must match caddygee's `FIRESTORE_DATABASE_ID` |

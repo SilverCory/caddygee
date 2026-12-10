@@ -14,8 +14,8 @@ import (
 func apikeysCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "apikeys",
-		Short: "Manage API products, apps and keys from api-keys.yaml files",
-		Long: `Each proxy folder <dir>/<api> may hold an api-keys.yaml naming the
+		Short: "Manage API products, apps and keys from consumers.yaml files",
+		Long: `Each proxy folder <dir>/<api> may hold a consumers.yaml naming the
 consumers that get a key for that API, in which environments, and who can read
 each key. See docs/api-keys.md.`,
 	}
@@ -27,7 +27,7 @@ func apikeysValidateCmd() *cobra.Command {
 	var dir string
 	cmd := &cobra.Command{
 		Use:          "validate",
-		Short:        "Check every api-keys.yaml under --dir without touching any cloud resource",
+		Short:        "Check every consumers.yaml under --dir without touching any cloud resource",
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			apis, err := apikeys.Load(dir)
@@ -57,7 +57,7 @@ func apikeysSyncCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "sync",
-		Short: "Make one environment's API products, apps, keys and key secrets match api-keys.yaml",
+		Short: "Make one environment's API products, apps, keys and key secrets match consumers.yaml",
 		Long: `For every consumer listed for --environment, creates its app and a key,
 stores the key in the Secret Manager secret apikey_<api>_<consumer>, and grants
 the consumer's readers roles/secretmanager.secretAccessor on it. Raising a
@@ -65,7 +65,7 @@ consumer's rotation mints a new key and revokes the old one. enabled: false
 revokes the key but keeps the secret.
 
 Documents this command didn't create are never changed or removed, except an
-api_products document, which is taken over when an api-keys.yaml names it.
+api_products document, which is taken over when a consumers.yaml names it.
 
 Uses Application Default Credentials. They need roles/datastore.user on the
 Firestore project, and on the secrets: create, IAM policy and version access.`,
@@ -102,7 +102,7 @@ Firestore project, and on the secrets: create, IAM policy and version access.`,
 	f.StringVar(&project, "project", "", "Project holding caddygee's Firestore database and the key secrets (required)")
 	f.StringVar(&database, "database", "(default)", "Firestore database; must match caddygee's FIRESTORE_DATABASE_ID")
 	f.StringVar(&secretLocation, "secret-location", "", "Region new key secrets are replicated to (required)")
-	f.BoolVar(&prune, "prune", false, "Remove apps, keys, secrets and products this command created that no api-keys.yaml asks for")
+	f.BoolVar(&prune, "prune", false, "Remove apps, keys, secrets and products this command created that no consumers.yaml asks for")
 	f.BoolVar(&dryRun, "dry-run", false, "Print the changes without making them; still reads Firestore and Secret Manager")
 	for _, name := range []string{"dir", "environment", "project"} {
 		_ = cmd.MarkFlagRequired(name)
