@@ -135,7 +135,7 @@ Deploys a directory of fragments to a caddygee `/deploy` endpoint. See [Deployin
 | `--token-file` | — | Read a pre-minted token from a file, or `-` for stdin |
 | `--insecure` | false | Allow `http://`, for local testing |
 
-### `caddygee-cli apikeys`
+### `caddygee-cli consumers`
 
 Manages API products, apps and keys from a consumers file in each proxy folder. `validate` checks the files offline; `sync` applies them to one project's Firestore and Secret Manager. Keep one file per environment and pass its name with `--file`. See [API keys](docs/api-keys.md).
 

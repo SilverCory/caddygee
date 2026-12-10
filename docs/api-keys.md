@@ -1,6 +1,6 @@
 # API keys
 
-`caddygee-cli apikeys` manages the Firestore documents [`verify_api_key`](policies.md#verify_api_key) reads, from a consumers file kept next to each proxy bundle. Each key goes into its own Secret Manager secret, which only the readers listed in the file can read. Keys never appear in git, in logs or in Terraform state.
+`caddygee-cli consumers` manages the Firestore documents [`verify_api_key`](policies.md#verify_api_key) reads, from a consumers file kept next to each proxy bundle. Each key goes into its own Secret Manager secret, which only the readers listed in the file can read. Keys never appear in git, in logs or in Terraform state.
 
 ## The file
 
@@ -38,7 +38,7 @@ An empty file is valid: the product is created with no consumers. The product's 
 | Key | `api_keys/<sha256 of key>` | App ID, enabled |
 | Secret | `apikey_<api>_<consumer>` | The key, one version per rotation |
 
-Every document carries `managed_by: caddygee-cli apikeys`. `sync` never changes or removes a document without it, with one exception: an existing `api_products/<api>` is taken over, because products hold no secrets. An unmanaged app with the same ID fails that consumer, and the rest carry on.
+Every document carries `managed_by: caddygee-cli consumers`. `sync` never changes or removes a document without it, with one exception: an existing `api_products/<api>` is taken over, because products hold no secrets. An unmanaged app with the same ID fails that consumer, and the rest carry on.
 
 Managed consumers and products that no file lists are reported, and removed only with `--prune`: the app, its key and its secret are deleted.
 
@@ -47,9 +47,9 @@ The gateway caches keys, apps and products for 5 minutes, so a revoked or rotate
 ## Running it
 
 ```sh
-caddygee-cli apikeys validate --dir proxies --file consumers-preview.yaml
+caddygee-cli consumers validate --dir proxies --file consumers-preview.yaml
 
-caddygee-cli apikeys sync --dir proxies --file consumers-preview.yaml \
+caddygee-cli consumers sync --dir proxies --file consumers-preview.yaml \
   --project my-preview-project --secret-location us-east4 --prune --dry-run
 ```
 

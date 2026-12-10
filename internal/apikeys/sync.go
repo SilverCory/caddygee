@@ -15,7 +15,7 @@ import (
 // ManagedBy marks the Firestore documents Sync owns. Documents without it are
 // never changed or removed, except products, which carry no secrets and are
 // taken over when a consumers file names them.
-const ManagedBy = "caddygee-cli apikeys"
+const ManagedBy = "caddygee-cli consumers"
 
 // Product is an api_products document.
 type Product struct {

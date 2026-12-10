@@ -11,20 +11,20 @@ import (
 	"caddygee/internal/apikeys"
 )
 
-func apikeysCmd() *cobra.Command {
+func consumersCmd() *cobra.Command {
 	cmd := &cobra.Command{
-		Use:   "apikeys",
+		Use:   "consumers",
 		Short: "Manage API products, apps and keys from a consumers file in each proxy folder",
 		Long: `Each proxy folder <dir>/<api> may hold a consumers file (--file, default
 consumers.yaml) naming the consumers that get a key for that API and who can
 read each key. Keep one file per environment, e.g. consumers-prod.yaml, and
-pass that environment's name. See docs/api-keys.md.`,
+pass its name with --file. See docs/api-keys.md.`,
 	}
-	cmd.AddCommand(apikeysValidateCmd(), apikeysSyncCmd())
+	cmd.AddCommand(consumersValidateCmd(), consumersSyncCmd())
 	return cmd
 }
 
-func apikeysValidateCmd() *cobra.Command {
+func consumersValidateCmd() *cobra.Command {
 	var dir, file string
 	cmd := &cobra.Command{
 		Use:          "validate",
@@ -47,7 +47,7 @@ func apikeysValidateCmd() *cobra.Command {
 	return cmd
 }
 
-func apikeysSyncCmd() *cobra.Command {
+func consumersSyncCmd() *cobra.Command {
 	var (
 		dir            string
 		file           string
