@@ -135,6 +135,20 @@ Deploys a directory of fragments to a caddygee `/deploy` endpoint. See [Deployin
 | `--token-file` | — | Read a pre-minted token from a file, or `-` for stdin |
 | `--insecure` | false | Allow `http://`, for local testing |
 
+### `caddygee-cli consumers`
+
+Manages API products, apps and keys from a consumers file in each proxy folder. `validate` checks the files offline; `sync` applies them to one project's Firestore and Secret Manager. Keep one file per environment and pass its name with `--file`. See [API keys](docs/api-keys.md).
+
+| Flag (`sync`) | Default | Description |
+|------|---------|-------------|
+| `--dir` | required | Directory of proxy folders, each `<api>/apiproxy` with an optional consumers file |
+| `--file` | `consumers.yaml` | The consumers file name read from each proxy folder, e.g. `consumers-prod.yaml`. `validate` takes it too |
+| `--project` | required | Project with caddygee's Firestore database and the key secrets |
+| `--database` | `(default)` | Must match caddygee's `FIRESTORE_DATABASE_ID` |
+| `--secret-location` | required | Region new key secrets are replicated to |
+| `--prune` | false | Remove apps, keys, secrets and products it created that no file asks for |
+| `--dry-run` | false | Print the changes without making them |
+
 ## Deploy Endpoint
 
 Services push fragments to caddygee with `caddygee-cli deploy`, which mints an OIDC ID token and calls `/deploy` for each fragment:
