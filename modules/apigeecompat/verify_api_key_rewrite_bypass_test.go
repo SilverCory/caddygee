@@ -9,22 +9,32 @@ import (
 	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
 )
 
-// A route rewrites /admin/... to /ola/... before verify_api_key runs. The
-// caller's product is based at /admin only, so the key must not be accepted
-// for the rewritten target /ola/..., which is the path actually being served.
-//
-// This test asserts the secure behaviour and currently FAILS: productCovers
-// accepts a product if the path the client sent matches, even when the path
-// being served (after the rewrite) is outside the product.
+// rewritten returns a request served at served after the client sent sent.
+func rewritten(sent, served string) *http.Request {
+	orig := httptest.NewRequest(http.MethodGet, sent, nil)
+	r := httptest.NewRequest(http.MethodGet, served, nil)
+	return r.WithContext(context.WithValue(r.Context(), caddyhttp.OriginalRequestCtxKey, *orig))
+}
+
+// A rewrite must not let a key for one proxy into another, whichever of the
+// sent or served paths happens to fall under the key's product.
 func TestRewriteCannotWidenProductAccess(t *testing.T) {
-	sent := httptest.NewRequest(http.MethodGet, "/admin/x", nil)
-	served := httptest.NewRequest(http.MethodGet, "/ola/x", nil)
-	served = served.WithContext(context.WithValue(served.Context(), caddyhttp.OriginalRequestCtxKey, *sent))
-
-	productBasePaths := []string{"/admin"}
-
-	if productCovers(productBasePaths, requestPaths(served)) {
-		t.Errorf("product with base_paths %q covers a request served at %q only because the client sent %q",
-			productBasePaths, served.URL.Path, sent.URL.Path)
+	tests := []struct {
+		name         string
+		route        string
+		sent, served string
+		product      string
+	}{
+		{"client-sent path under the product", "/orders", "/admin/x", "/orders/x", "/admin"},
+		{"stripped path under the product", "/orders", "/orders/x/y", "/x/y", "/x"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			v := &VerifyAPIKey{BasePath: tt.route}
+			if productCovers([]string{tt.product}, v.productPath(rewritten(tt.sent, tt.served))) {
+				t.Errorf("a %s key was accepted by the %s proxy for a request sent to %s and served at %s",
+					tt.product, tt.route, tt.sent, tt.served)
+			}
+		})
 	}
 }

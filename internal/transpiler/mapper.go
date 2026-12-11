@@ -252,6 +252,7 @@ func mapProxyEndpointRoutes(ep apigee.ProxyEndpoint, bundle *apigee.Bundle, opts
 		routes = append(routes, r)
 	}
 
+	setVerifyAPIKeyBasePath(routes, ep.HTTPProxyConnection.BasePath)
 	return routes, nil
 }
 
@@ -752,6 +753,7 @@ func splitAndTrim(s string) []string {
 // verifyAPIKeyConfig is the JSON shape consumed by verify_api_key.
 type verifyAPIKeyConfig struct {
 	APIKeyRef string `json:"api_key_ref"`
+	BasePath  string `json:"base_path,omitempty"`
 }
 
 func buildVerifyAPIKeyConfig(pol apigee.Policy) verifyAPIKeyConfig {
@@ -996,4 +998,37 @@ func sanitizeName(name string) string {
 		}
 	}
 	return b.String()
+}
+
+// setVerifyAPIKeyBasePath gives every verify_api_key in routes the endpoint's
+// base path, so products are matched against the proxy rather than a request
+// path that strip_prefix or other rewrites have changed.
+func setVerifyAPIKeyBasePath(routes []*Route, basePath string) {
+	bp := strings.TrimSuffix(strings.TrimSpace(basePath), "/")
+	if bp == "" {
+		bp = "/"
+	}
+	var set func(Handler) Handler
+	set = func(h Handler) Handler {
+		switch v := h.(type) {
+		case ConditionalHandler:
+			v.Inner = set(v.Inner)
+			return v
+		case PolicyHandler:
+			if v.Module != "http.handlers.verify_api_key" {
+				return v
+			}
+			var cfg verifyAPIKeyConfig
+			_ = json.Unmarshal(v.Config, &cfg)
+			cfg.BasePath = bp
+			v.Config, _ = json.Marshal(cfg)
+			return v
+		}
+		return h
+	}
+	for _, r := range routes {
+		for i, h := range r.Handlers {
+			r.Handlers[i] = set(h)
+		}
+	}
 }
