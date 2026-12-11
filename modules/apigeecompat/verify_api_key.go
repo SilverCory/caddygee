@@ -31,7 +31,8 @@ func init() {
 //  1. Resolve raw key from the request via APIKeyRef
 //  2. Lookup api_keys/{sha256(key)} → app_id, enabled
 //  3. Lookup apps/{app_id} → status, product_ids, developer_id
-//  4. Find first api_products/{product_id} whose base_paths cover the request path
+//  4. Find first api_products/{product_id} whose base_paths cover BasePath, or
+//     the request path when BasePath is unset (see productCovers)
 //  5. Write flow variables and call next handler
 //
 // Without Firestore configured the module is fail-closed by default (503).
@@ -57,6 +58,10 @@ type VerifyAPIKey struct {
 
 	// Collection is the Firestore collection name for the api_keys index (default: "api_keys").
 	Collection string `json:"collection,omitempty"`
+
+	// BasePath is the base path of the proxy this policy belongs to. Products are
+	// matched against it rather than the request path, which rewrites can change.
+	BasePath string `json:"base_path,omitempty"`
 
 	// Passthrough, when true, allows requests through when Firestore is not configured.
 	// Default is false (fail-closed: returns 503 when Firestore is unavailable).
@@ -175,7 +180,8 @@ func (v *VerifyAPIKey) ServeHTTP(w http.ResponseWriter, r *http.Request, next ca
 	}
 
 	// Step 3: product lookup — find first product whose base_paths cover this request.
-	product, productID, err := v.findMatchingProduct(r.Context(), app.ProductIDs, r.URL.Path)
+	path := v.productPath(r)
+	product, productID, err := v.findMatchingProduct(r.Context(), app.ProductIDs, path)
 	if err != nil {
 		v.logger.Error("verify_api_key: product Firestore lookup failed",
 			zap.String("error", err.Error()))
@@ -184,7 +190,7 @@ func (v *VerifyAPIKey) ServeHTTP(w http.ResponseWriter, r *http.Request, next ca
 	if product == nil {
 		debugLog(r, v.logger, "verify_api_key: rejected — no matching product for request path",
 			zap.String("policy", v.PolicyName),
-			zap.String("path", r.URL.Path),
+			zap.String("path", path),
 		)
 		return v.reject(w, http.StatusUnauthorized, "InvalidAPIKey", "No matching API product for request path")
 	}
@@ -296,9 +302,9 @@ func (v *VerifyAPIKey) lookupProduct(ctx context.Context, productID string) (*pr
 	return &doc, nil
 }
 
-// findMatchingProduct returns the first product in productIDs whose base_paths
-// cover requestPath, plus the matching product ID. Empty base_paths means any path.
-func (v *VerifyAPIKey) findMatchingProduct(ctx context.Context, productIDs []string, requestPath string) (*productDoc, string, error) {
+// findMatchingProduct returns the first product in productIDs that covers
+// path, plus the matching product ID.
+func (v *VerifyAPIKey) findMatchingProduct(ctx context.Context, productIDs []string, path string) (*productDoc, string, error) {
 	for _, id := range productIDs {
 		prod, err := v.lookupProduct(ctx, id)
 		if err != nil {
@@ -307,16 +313,27 @@ func (v *VerifyAPIKey) findMatchingProduct(ctx context.Context, productIDs []str
 		if prod == nil {
 			continue
 		}
-		if len(prod.BasePaths) == 0 {
+		if productCovers(prod.BasePaths, path) {
 			return prod, id, nil
-		}
-		for _, bp := range prod.BasePaths {
-			if strings.HasPrefix(requestPath, bp) {
-				return prod, id, nil
-			}
 		}
 	}
 	return nil, "", nil
+}
+
+// productCovers reports whether path is at or under one of basePaths, on a
+// segment boundary, so /orders doesn't cover /ordersx. Empty basePaths covers
+// every path.
+func productCovers(basePaths []string, path string) bool {
+	if len(basePaths) == 0 {
+		return true
+	}
+	for _, bp := range basePaths {
+		bp = strings.TrimSuffix(bp, "/")
+		if bp == "" || path == bp || strings.HasPrefix(path, bp+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 func (v *VerifyAPIKey) reject(w http.ResponseWriter, code int, errorCode, message string) error {
@@ -361,6 +378,11 @@ func parseVerifyAPIKeyCaddyfile(h httpcaddyfile.Helper) (caddyhttp.MiddlewareHan
 					return nil, h.ArgErr()
 				}
 				v.Collection = h.Val()
+			case "base_path":
+				if !h.NextArg() {
+					return nil, h.ArgErr()
+				}
+				v.BasePath = h.Val()
 			case "passthrough":
 				v.Passthrough = true
 			default:
@@ -381,3 +403,12 @@ var (
 
 // UnmarshalCaddyfile satisfies the interface.
 func (v *VerifyAPIKey) UnmarshalCaddyfile(d *caddyfile.Dispenser) error { return nil }
+
+// productPath is the path products must cover: the proxy's base path, or the
+// current request path in a hand-written route that doesn't set one.
+func (v *VerifyAPIKey) productPath(r *http.Request) string {
+	if v.BasePath != "" {
+		return v.BasePath
+	}
+	return r.URL.Path
+}

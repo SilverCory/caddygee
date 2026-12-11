@@ -1,3 +1,4 @@
+| `base_path <path>` | The proxy's base path, which products must cover (default: the request path when the policy runs) |
 # caddygee Policy Reference
 
 All supported Apigee policy types and their Caddy directive equivalents.
@@ -47,7 +48,7 @@ When `firestore_app` is configured:
 }
 ```
 
-**`api_products/{product_id}`** — the request path must start with one of `base_paths` (empty matches any path):
+**`api_products/{product_id}`** — the proxy's `base_path` must be at or under one of `base_paths` (empty matches any path; see [`verify_api_key`](#verify_api_key)):
 ```json
 {
     "name":           "my-product",
@@ -453,13 +454,18 @@ On success, writes flow variables for downstream policies such as `quota`:
 On failure, returns `401` with an Apigee-style fault: `oauth.v2.MissingAPIKey`
 when no key is sent, `oauth.v2.InvalidAPIKey` otherwise.
 
-The path checked against `base_paths` is the path at the point the policy runs,
-so it reflects any earlier `uri` rewrite in the route.
+A product covers a request when the policy's `base_path` is at or under one of
+the product's `base_paths`, on a segment boundary: `/orders` covers `/orders`
+and `/orders/v2` but not `/ordersx`. The transpiler sets `base_path` to the
+proxy's `BasePath`. The request path isn't used, because a rewrite could move
+it under another product's base path and let that product's keys in. Without
+`base_path`, the path at the point the policy runs is checked instead.
 
 ```caddyfile
 verify_api_key {
     api_key_ref request.header.x-api-key
     policy_name VA-ValidateServiceKeys
+    base_path /orders
 }
 ```
 
