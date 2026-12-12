@@ -26,8 +26,8 @@ func TestMigrate(t *testing.T) {
 	}
 	defer fs.Close()
 	for path, data := range map[string]map[string]any{
-		"api_products/orders":   {"name": "orders"},
-		"api_products/payments": {"name": "payments"},
+		"api_products/orders":   {"name": "orders", "base_paths": []string{"/orders"}},
+		"api_products/payments": {"name": "payments", "base_paths": []string{"/payments"}},
 		"apps/orders-app":       {"name": "orders-app", "product_ids": []string{"orders"}},
 		"apps/mixed-app":        {"name": "mixed-app", "product_ids": []string{"orders", "payments"}},
 		"kvm/config":            {"backendUrl": "https://orders.example.com"},
@@ -67,5 +67,61 @@ func TestMigrate(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), "NEEDS PROJECT  app mixed-app") {
 		t.Errorf("output doesn't report the mixed app:\n%s", out.String())
+	}
+}
+
+func TestSecurity_CLI05_MigrateReportsRootBasePaths(t *testing.T) {
+	if os.Getenv("FIRESTORE_EMULATOR_HOST") == "" {
+		t.Skip("FIRESTORE_EMULATOR_HOST not set")
+	}
+	project := fmt.Sprintf("mig-cli05-%d", time.Now().UnixNano()%1e9)
+	t.Setenv("FIRESTORE_PROJECT_ID", project)
+	ctx := context.Background()
+	fs, err := firestore.NewClient(ctx, project)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fs.Close()
+	for path, data := range map[string]map[string]any{
+		"api_products/orders": {"name": "orders", "project": "proj-a", "base_paths": []string{"/orders"}},
+		"api_products/root":   {"name": "root", "project": "proj-a", "base_paths": []string{"/"}},
+		"api_products/empty":  {"name": "empty", "project": "proj-a"},
+		"api_products/mixed":  {"name": "mixed", "project": "proj-a", "base_paths": []string{"/orders", ""}},
+		"api_products/wide":   {"name": "wide", "project": "proj-a", "project_wide": true},
+	} {
+		if _, err := fs.Doc(path).Set(ctx, data); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mapping := filepath.Join(t.TempDir(), "mapping")
+	os.WriteFile(mapping, []byte("project-wide root\n"), 0o600)
+
+	var out bytes.Buffer
+	if code := runMigrate(ctx, []string{"--mapping", mapping}, &out); code != 1 {
+		t.Errorf("dry run = %d, want 1\n%s", code, out.String())
+	}
+	for _, id := range []string{"empty", "mixed"} {
+		if !strings.Contains(out.String(), "NEEDS BASE PATH  product "+id) {
+			t.Errorf("product %s not reported:\n%s", id, out.String())
+		}
+	}
+	for _, id := range []string{"orders", "wide"} {
+		if strings.Contains(out.String(), "product "+id+":") {
+			t.Errorf("product %s reported though its base paths are fine:\n%s", id, out.String())
+		}
+	}
+	if snap, _ := fs.Doc("api_products/root").Get(ctx); snap.Data()["project_wide"] != nil {
+		t.Error("the dry run set project_wide")
+	}
+
+	out.Reset()
+	runMigrate(ctx, []string{"--mapping", mapping, "--apply"}, &out)
+	if snap, _ := fs.Doc("api_products/root").Get(ctx); snap.Data()["project_wide"] != true {
+		t.Errorf("project-wide mapping line didn't set project_wide:\n%s", out.String())
+	}
+
+	os.WriteFile(mapping, []byte("project-wide\n"), 0o600)
+	if code := runMigrate(ctx, []string{"--mapping", mapping}, &out); code != 2 {
+		t.Errorf("a project-wide line with no product ID was accepted (code %d)", code)
 	}
 }

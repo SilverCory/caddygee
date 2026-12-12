@@ -245,10 +245,12 @@ On a deployed caddygee you don't write this block yourself. caddygee-server adds
 { "name": "my-app", "developer_id": "jane-example-com", "status": "approved", "product_ids": ["my-product"] }
 ```
 
-**`api_products/{product_id}`** — the request path must start with one of `base_paths` (empty means any path), and `project` must be the project that deployed the route. Quota fields feed the `quota` policy:
+**`api_products/{product_id}`** — `project` must be the project that deployed the route, and `base_paths` must list the proxy's base path exactly. Empty `base_paths` and `/` cover nothing; set `"project_wide": true` to cover every route of the product's project. Quota fields feed the `quota` policy:
 ```json
-{ "name": "my-product", "project": "my-project", "base_paths": ["/"], "quota_limit": 200, "quota_interval": 1, "quota_timeunit": "minute" }
+{ "name": "my-product", "project": "my-project", "base_paths": ["/orders"], "quota_limit": 200, "quota_interval": 1, "quota_timeunit": "minute" }
 ```
+
+`POST` and `PUT /products` reject empty or `/` `base_paths` unless `project_wide` is `true`.
 
 caddygee-server's `/developers`, `/apps` and `/products` endpoints write these documents (see `cmd/caddygee-server/apikeys.go`). Each record belongs to a project. A service account in `CADDYGEE_ALLOWED_CALLERS` manages only its own project's records, and gets 404 for another's. An operator in `CADDYGEE_ADMIN_CALLERS` names the project with a `project` field. The deploy server listens on `127.0.0.1` only, and Caddy forwards just `/deploy` to it, so these endpoints and `/debug-token` are reachable only from inside the container.
 

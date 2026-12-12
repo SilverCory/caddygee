@@ -101,8 +101,7 @@ func TestSecurity_KNOWN02_KeyNotMatchedOnRewrittenPath(t *testing.T) {
 }
 
 // Keys of another project, whose products have empty or / base paths, don't
-// work on this project's routes. Within one project, such a product still
-// covers that project's own routes (CLI-05).
+// work on this project's routes.
 func TestSecurity_AUTH01_RootAndEmptyProductsDoNotCoverOtherProxies(t *testing.T) {
 	e := authStartKeyGateway(t)
 	e.seedFor("other-project", "auth-01-root-key", "auth-01-root-app", "auth-01-root", []string{"/"})
@@ -118,11 +117,13 @@ func TestSecurity_AUTH01_RootAndEmptyProductsDoNotCoverOtherProxies(t *testing.T
 }
 
 // A key works on its own project's routes and no other's, even with a
-// product covering /.
+// project-wide product.
 func TestSecurity_AUTH01_KeyOfAnotherProjectRejected(t *testing.T) {
 	e := authStartKeyGateway(t)
-	e.seedFor("other-project", "auth-01-other-key", "auth-01-other-app", "auth-01-other", []string{"/"})
-	e.seed("auth-01-own-key", "auth-01-own-app", "auth-01-own", []string{"/"})
+	e.seedFor("other-project", "auth-01-other-key", "auth-01-other-app", "auth-01-other", nil)
+	e.setProjectWide("auth-01-other")
+	e.seed("auth-01-own-key", "auth-01-own-app", "auth-01-own", nil)
+	e.setProjectWide("auth-01-own")
 	if code, body := e.status("/auth-orders/x", "auth-01-other-key"); code != http.StatusUnauthorized {
 		t.Errorf("another project's key got %d on this project's route: %s", code, body)
 	}
@@ -151,4 +152,30 @@ func TestSecurity_AUTH10_RevokedKeyStopsWorkingWithinAMinute(t *testing.T) {
 		time.Sleep(2 * time.Second)
 	}
 	t.Errorf("a disabled key was still accepted %v after revocation: leaked keys keep working for the full 5-minute cache TTL", time.Since(revoked).Round(time.Second))
+}
+
+// setProjectWide marks a seeded product project_wide.
+func (e *authKeyEnv) setProjectWide(product string) {
+	e.t.Helper()
+	if _, err := e.fs.Doc("api_products/"+product).Update(context.Background(), []firestore.Update{{Path: "project_wide", Value: true}}); err != nil {
+		e.t.Fatalf("setting project_wide on %s: %v", product, err)
+	}
+}
+
+// A product with a / or empty base path covers nothing, even on its own
+// project's routes. project_wide is the explicit way to cover them all.
+func TestSecurity_CLI05_RootProductCoversNothing(t *testing.T) {
+	e := authStartKeyGateway(t)
+	e.seed("cli-05-root-key", "cli-05-root-app", "cli-05-root", []string{"/"})
+	e.seed("cli-05-empty-key", "cli-05-empty-app", "cli-05-empty", nil)
+	e.seed("cli-05-wide-key", "cli-05-wide-app", "cli-05-wide", nil)
+	e.setProjectWide("cli-05-wide")
+	for _, k := range []string{"cli-05-root-key", "cli-05-empty-key"} {
+		if code, _ := e.status("/auth-orders/x", k); code != http.StatusUnauthorized {
+			t.Errorf("%s, whose product doesn't name /auth-orders, was accepted (%d)", k, code)
+		}
+	}
+	if code, body := e.status("/auth-orders/x", "cli-05-wide-key"); code != http.StatusOK {
+		t.Errorf("project-wide product of the route's own project got %d: %s", code, body)
+	}
 }

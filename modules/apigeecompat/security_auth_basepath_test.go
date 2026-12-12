@@ -11,8 +11,6 @@ import (
 	"cloud.google.com/go/firestore"
 	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
 	"go.uber.org/zap"
-
-	"caddygee/internal/securitytest"
 )
 
 // A verify_api_key with no base_path must not fall back to the (possibly
@@ -49,7 +47,6 @@ func TestSecurity_AUTH02_MissingBasePathFailsClosed(t *testing.T) {
 // FuzzProductCovers: a product covers a proxy base path only at or under one
 // of its non-root base paths, on a segment boundary.
 func FuzzProductCovers(f *testing.F) {
-	securitytest.Open(f, "CLI-05") // / and empty base paths cover every path
 	for _, s := range [][2]string{
 		{"/orders", "/orders"}, {"/orders", "/orders/v2"}, {"/orders", "/ordersx"}, {"/orders/", "/orders"},
 		{"/", "/payments"}, {"", "/payments"}, {"/a,/b", "/b"}, {"/orders/v2", "/orders"}, {"//", "/x"},

@@ -131,9 +131,9 @@ gcloud run services update caddygee \
 
 ## Migrating existing data
 
-API products, apps and KVM maps belong to the project whose routes use them, and the gateway rejects data with no project. An app or product without one stops its keys working, and a KVM map stored without a project isn't found. Before deploying a version with project scoping, run `caddygee-server migrate` against the gateway's Firestore project.
+API products, apps and KVM maps belong to the project whose routes use them, and the gateway rejects data with no project. An app or product without one stops its keys working, and a KVM map stored without a project isn't found. A product must also list its proxies' base paths exactly: empty `base_paths` and `/`, which once covered every proxy, now cover nothing. Before deploying a version with project scoping or exact base paths, run `caddygee-server migrate` against the gateway's Firestore project.
 
-1. List what needs a project. Nothing is changed:
+1. List what needs a project or a base path. Nothing is changed:
 
    ```bash
    docker run --rm -e FIRESTORE_PROJECT_ID=<caddygee-project> \
@@ -142,23 +142,27 @@ API products, apps and KVM maps belong to the project whose routes use them, and
      --entrypoint caddygee-server ghcr.io/silvercory/caddygee:<version> migrate
    ```
 
-2. Write a mapping file naming the project that owns each product and KVM map:
+   `NEEDS BASE PATH` lines name products with empty or `/` base paths. Give each its proxies' base paths with `PUT /products/<id>`, or mark it `project-wide` in the mapping file if it should cover every route of its project.
+
+2. Write a mapping file naming the project that owns each product and KVM map, and any product to make project-wide:
 
    ```text
-   # kind     name       project
-   product    orders     orders-project
-   kvm        config     orders-project
+   # kind         name       project
+   product        orders     orders-project
+   project-wide   partners
+   kvm            config     orders-project
    ```
 
 3. Check what it would change with `migrate --mapping /mapping` (mount the file), then apply it with `migrate --mapping /mapping --apply`.
 
 | Data | What `--apply` does |
 |---|---|
-| Product in the mapping | Sets its `project` |
+| Product in a `product` line | Sets its `project` |
+| Product in a `project-wide` line, whose base paths cover nothing | Sets `project_wide: true`. It still only covers routes of its own `project` |
 | App | Sets its `project` when all its products belong to one project; otherwise reports it |
 | KVM map in the mapping | Copies `kvm/<map>` to `kvm/<project>__<map>`, leaving the original |
 
-`migrate` exits `0` when nothing is left, `1` when something still needs a project, and `2` when it couldn't run. Products and apps created through the admin API get their project from the caller's service account, or from a `project` field when an operator calls it with a user account.
+`migrate` exits `0` when nothing is left, `1` when something still needs a project or a base path, and `2` when it couldn't run. Products and apps created through the admin API get their project from the caller's service account, or from a `project` field when an operator calls it with a user account.
 
 ## Checking service health
 

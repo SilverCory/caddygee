@@ -9,7 +9,7 @@
 | Affects | #10, #11 |
 | Attacker | Consumer holding a key for a root-path proxy; bundle author who controls the bundle in the consumers `--dir` |
 | CWE | CWE-863 Incorrect Authorization |
-| Status | Open |
+| Status | Fixed on release (products match the proxy base path exactly; empty and / base paths match nothing; project_wide covers a product's own project; admin API, consumers sync and migrate refuse or report root base paths) |
 
 ## Summary
 `basePaths` maps an empty or missing `<BasePath>` to `/`. `productCovers` trims the trailing slash, gets `""`, and treats that as covering every path. So a consumer of any proxy deployed at `/` (supported since the bare-base-path fix) holds a key that `verify_api_key` accepts on every other proxy, defeating the per-proxy scoping that K-2's fix and `docs/api-keys.md` ("a key only works on its own proxy") promise.

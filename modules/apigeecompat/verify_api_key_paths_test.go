@@ -13,10 +13,11 @@ func TestProductCovers(t *testing.T) {
 		path      string
 		want      bool
 	}{
-		{"no base paths covers everything", nil, "/anything", true},
-		{"root covers everything", []string{"/"}, "/orders", true},
+		{"no base paths covers nothing", nil, "/anything", false},
+		{"root covers nothing", []string{"/"}, "/orders", false},
+		{"root proxy not covered by root product", []string{"/"}, "/", false},
 		{"exact match", []string{"/orders"}, "/orders", true},
-		{"under base path", []string{"/orders"}, "/orders/v2", true},
+		{"nested proxy is a different proxy", []string{"/orders"}, "/orders/v2", false},
 		{"trailing slash on base path", []string{"/orders/"}, "/orders", true},
 		{"segment boundary", []string{"/orders"}, "/ordersx", false},
 		{"narrower product", []string{"/orders/v2"}, "/orders", false},

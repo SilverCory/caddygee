@@ -34,13 +34,13 @@ func TestAdminAuth_FailsClosedWithNoAllowlists(t *testing.T) {
 func TestAdminAuth_OperatorMustNameProject(t *testing.T) {
 	s := adminTestServer(t)
 	name := fmt.Sprintf("ops-product-%d", time.Now().UnixNano())
-	if rec := srvAdminCall(t, s, s.handleProducts, http.MethodPost, "/products", operator, map[string]any{"name": name}); rec.Code != http.StatusBadRequest {
+	if rec := srvAdminCall(t, s, s.handleProducts, http.MethodPost, "/products", operator, map[string]any{"name": name, "base_paths": []string{"/orders"}}); rec.Code != http.StatusBadRequest {
 		t.Errorf("operator created a product with no project: %d %s", rec.Code, rec.Body)
 	}
-	if rec := srvAdminCall(t, s, s.handleProducts, http.MethodPost, "/products", operator, map[string]any{"name": name, "project": "project-a"}); rec.Code != http.StatusCreated {
+	if rec := srvAdminCall(t, s, s.handleProducts, http.MethodPost, "/products", operator, map[string]any{"name": name, "project": "project-a", "base_paths": []string{"/orders"}}); rec.Code != http.StatusCreated {
 		t.Errorf("operator naming a project: %d %s", rec.Code, rec.Body)
 	}
-	if rec := srvAdminCall(t, s, s.handleProducts, http.MethodPost, "/products", adminB, map[string]any{"name": name + "-b", "project": "project-a"}); rec.Code != http.StatusBadRequest {
+	if rec := srvAdminCall(t, s, s.handleProducts, http.MethodPost, "/products", adminB, map[string]any{"name": name + "-b", "project": "project-a", "base_paths": []string{"/orders"}}); rec.Code != http.StatusBadRequest {
 		t.Errorf("project-b's service account created a product for project-a: %d %s", rec.Code, rec.Body)
 	}
 }
@@ -48,7 +48,7 @@ func TestAdminAuth_OperatorMustNameProject(t *testing.T) {
 func TestAdminAuth_RecordsOfAnotherProjectAreHidden(t *testing.T) {
 	s := adminTestServer(t)
 	product := fmt.Sprintf("hidden-%d", time.Now().UnixNano())
-	if rec := srvAdminCall(t, s, s.handleProducts, http.MethodPost, "/products", adminA, map[string]any{"name": product}); rec.Code != http.StatusCreated {
+	if rec := srvAdminCall(t, s, s.handleProducts, http.MethodPost, "/products", adminA, map[string]any{"name": product, "base_paths": []string{"/orders"}}); rec.Code != http.StatusCreated {
 		t.Fatalf("create product: %d %s", rec.Code, rec.Body)
 	}
 	rec := srvAdminCall(t, s, s.handleApps, http.MethodPost, "/apps", adminA, map[string]any{"name": "app", "developer_id": "dev", "product_ids": []string{product}})
