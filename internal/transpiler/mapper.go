@@ -82,8 +82,11 @@ type Handler interface {
 }
 
 // FlowStateHandler injects the Apigee flow state into request context.
-// It must be the first handler in every route.
-type FlowStateHandler struct{}
+// It must be the first handler in every route. BasePath is the endpoint's base
+// path, which conditions remove from the request path for proxy.pathsuffix.
+type FlowStateHandler struct {
+	BasePath string
+}
 
 func (FlowStateHandler) handlerTag()      {}
 func (FlowStateHandler) ModuleID() string { return "http.handlers.flow_state" }
@@ -195,7 +198,7 @@ func mapProxyEndpointRoutes(ep apigee.ProxyEndpoint, bundle *apigee.Bundle, opts
 		matcherPrefix = sanitizeName(strings.TrimPrefix(base, "/"))
 	}
 
-	endpoint := &Route{Handlers: []Handler{FlowStateHandler{}}}
+	endpoint := &Route{Handlers: []Handler{FlowStateHandler{BasePath: base}}}
 	if base != "" {
 		endpoint.MatcherName = "endpoint_" + sanitizeName(ep.Name)
 		if matcherPrefix != "" {

@@ -4,9 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/caddyserver/caddy/v2"
 	"github.com/caddyserver/caddy/v2/caddyconfig/caddyfile"
@@ -34,6 +32,9 @@ type Conditional struct {
 
 	inner  caddyhttp.MiddlewareHandler
 	logger *zap.Logger
+
+	node     condNode // nil when the condition doesn't parse, which never matches
+	parseErr error
 }
 
 // CaddyModule returns the Caddy module metadata.
@@ -73,13 +74,29 @@ func (c *Conditional) Provision(ctx caddy.Context) error {
 		return fmt.Errorf("when: inner module %q does not implement MiddlewareHandler", handlerID)
 	}
 	c.inner = h
+	c.node, c.parseErr = parseCondition(c.Condition)
+	if err := c.parseErr; err != nil && c.logger != nil {
+		c.logger.Warn("when: condition can't be parsed and will never match",
+			zap.String("condition", c.Condition), zap.Error(err))
+	}
 	return nil
+}
+
+// compiled returns the condition parsed in Provision, or parses it now for a
+// handler that wasn't provisioned.
+func (c *Conditional) compiled() condNode {
+	if c.node != nil || c.parseErr != nil {
+		return c.node
+	}
+	n, _ := parseCondition(c.Condition)
+	return n
 }
 
 // ServeHTTP evaluates the condition and conditionally invokes the inner handler.
 func (c *Conditional) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp.Handler) error {
 	fs, _ := GetFlowState(r.Context())
-	matched := evalCondition(c.Condition, r, fs)
+	node := c.compiled()
+	matched := node != nil && node.eval(r, fs)
 	debugLog(r, c.logger, "when: evaluated",
 		zap.String("condition", c.Condition),
 		zap.Bool("matched", matched),
@@ -90,307 +107,10 @@ func (c *Conditional) ServeHTTP(w http.ResponseWriter, r *http.Request, next cad
 	return next.ServeHTTP(w, r)
 }
 
-// evalCondition evaluates a simplified Apigee condition expression against the
-// current request and flow state. Supports AND/OR/NOT and common variables:
-//   - request.verb
-//   - proxy.pathsuffix / request.path
-//   - request.header.<name>
-//   - environment.name (from flow var "environment.name")
-//   - <flowvar> (any flow variable, for boolean checks)
-func evalCondition(expr string, r *http.Request, fs *FlowState) bool {
-	expr = strings.TrimSpace(expr)
-	if expr == "" {
-		return true
-	}
-	result, _ := evalExpr(expr, r, fs)
-	return result
-}
-
-// evalExpr returns (result, remaining) for recursive evaluation.
-func evalExpr(expr string, r *http.Request, fs *FlowState) (bool, string) {
-	return evalOr(expr, r, fs)
-}
-
-func evalOr(expr string, r *http.Request, fs *FlowState) (bool, string) {
-	left, rest := evalAnd(expr, r, fs)
-	for {
-		rest = strings.TrimSpace(rest)
-		if !strings.HasPrefix(strings.ToLower(rest), "or ") && !strings.EqualFold(rest, "or") {
-			break
-		}
-		rest = strings.TrimSpace(rest[2:])
-		right, remaining := evalAnd(rest, r, fs)
-		left = left || right
-		rest = remaining
-	}
-	return left, rest
-}
-
-func evalAnd(expr string, r *http.Request, fs *FlowState) (bool, string) {
-	left, rest := evalUnary(expr, r, fs)
-	for {
-		rest = strings.TrimSpace(rest)
-		if !strings.HasPrefix(strings.ToLower(rest), "and ") && !strings.EqualFold(rest, "and") {
-			break
-		}
-		rest = strings.TrimSpace(rest[3:])
-		right, remaining := evalUnary(rest, r, fs)
-		left = left && right
-		rest = remaining
-	}
-	return left, rest
-}
-
-func evalUnary(expr string, r *http.Request, fs *FlowState) (bool, string) {
-	expr = strings.TrimSpace(expr)
-	lower := strings.ToLower(expr)
-	if strings.HasPrefix(lower, "not ") {
-		result, rest := evalUnary(expr[4:], r, fs)
-		return !result, rest
-	}
-	if strings.HasPrefix(expr, "!") {
-		result, rest := evalUnary(expr[1:], r, fs)
-		return !result, rest
-	}
-	return evalPrimary(expr, r, fs)
-}
-
-func evalPrimary(expr string, r *http.Request, fs *FlowState) (bool, string) {
-	expr = strings.TrimSpace(expr)
-	if strings.HasPrefix(expr, "(") {
-		inner, rest := splitParen(expr[1:])
-		result, _ := evalOr(inner, r, fs)
-		return result, rest
-	}
-	return evalComparison(expr, r, fs)
-}
-
-// splitParen finds the matching close paren and returns (inside, rest).
-func splitParen(s string) (string, string) {
-	depth := 1
-	for i := 0; i < len(s); i++ {
-		switch s[i] {
-		case '(':
-			depth++
-		case ')':
-			depth--
-			if depth == 0 {
-				return s[:i], strings.TrimSpace(s[i+1:])
-			}
-		}
-	}
-	return s, ""
-}
-
-func evalComparison(expr string, r *http.Request, fs *FlowState) (bool, string) {
-	// Tokenise just enough to get left, op, right.
-	left, rest := nextToken(expr)
-	if left == "" {
-		return false, rest
-	}
-	op, rest2 := nextToken(rest)
-	if !isComparisonOp(op) {
-		// Boolean variable reference.
-		return resolveVarBool(left, r, fs), rest
-	}
-	right, rest3 := nextToken(rest2)
-	// Unquote string literals.
-	right = unquote(right)
-
-	leftVal := resolveVar(left, r, fs)
-	return compare(leftVal, op, right), rest3
-}
-
-func isComparisonOp(s string) bool {
-	switch strings.ToLower(s) {
-	case "=", "==", "!=", ">", "<", ">=", "<=", "matchespath", "matches", "startswith":
-		return true
-	}
-	return false
-}
-
-func compare(left, op, right string) bool {
-	rightLower := strings.ToLower(right)
-	switch strings.ToLower(op) {
-	case "=", "==":
-		if rightLower == "null" {
-			return left == ""
-		}
-		return strings.EqualFold(left, right) || left == right
-	case "!=":
-		if rightLower == "null" {
-			return left != ""
-		}
-		return left != right
-	case "matchespath", "matches":
-		return matchPath(left, right)
-	case "startswith":
-		return strings.HasPrefix(left, right)
-	case ">", "<", ">=", "<=":
-		// Numeric comparison first; fall back to lexicographic string compare.
-		lf, lerr := strconv.ParseFloat(left, 64)
-		rf, rerr := strconv.ParseFloat(right, 64)
-		if lerr == nil && rerr == nil {
-			switch strings.ToLower(op) {
-			case ">":
-				return lf > rf
-			case "<":
-				return lf < rf
-			case ">=":
-				return lf >= rf
-			case "<=":
-				return lf <= rf
-			}
-		}
-		switch strings.ToLower(op) {
-		case ">":
-			return left > right
-		case "<":
-			return left < right
-		case ">=":
-			return left >= right
-		case "<=":
-			return left <= right
-		}
-		return false
-	}
-	return false
-}
-
-func resolveVar(name string, r *http.Request, fs *FlowState) string {
-	lower := strings.ToLower(name)
-	switch lower {
-	case "request.verb":
-		return r.Method
-	case "proxy.pathsuffix", "request.path":
-		return r.URL.Path
-	case "request.url.path":
-		return r.URL.Path
-	}
-	if strings.HasPrefix(lower, "request.header.") {
-		return r.Header.Get(name[len("request.header."):])
-	}
-	// Fall back to flow state.
-	if fs != nil {
-		return fs.GetString(name)
-	}
-	return ""
-}
-
-func resolveVarBool(name string, r *http.Request, fs *FlowState) bool {
-	val := resolveVar(name, r, fs)
-	switch strings.ToLower(val) {
-	case "true", "1", "yes":
-		return true
-	case "false", "0", "no", "":
-		return false
-	}
-	return val != ""
-}
-
-// matchPath implements a simple glob match for MatchesPath/Matches.
-// Supports * (single segment) and ** (multi-segment).
-func matchPath(path, pattern string) bool {
-	return globMatch(pattern, path)
-}
-
-func globMatch(pattern, s string) bool {
-	if pattern == "" {
-		return s == ""
-	}
-	if pattern[0] == '*' {
-		if len(pattern) > 1 && pattern[1] == '*' {
-			// ** matches zero or more path segments (any suffix).
-			rest := strings.TrimLeft(pattern[2:], "/")
-			if rest == "" {
-				// Pattern ends with ** — matches everything remaining.
-				return true
-			}
-			// Try matching the rest of the pattern at every position in s.
-			for i := 0; i <= len(s); i++ {
-				if globMatch(rest, s[i:]) {
-					return true
-				}
-			}
-			return false
-		}
-		// * matches up to next /
-		rest := pattern[1:]
-		idx := strings.IndexByte(s, '/')
-		if idx < 0 {
-			return globMatch(rest, "") || globMatch(rest, s)
-		}
-		return globMatch(rest, s[idx:])
-	}
-	if s == "" {
-		return false
-	}
-	if pattern[0] == s[0] {
-		return globMatch(pattern[1:], s[1:])
-	}
-	return false
-}
-
-// nextToken returns the next token and remaining string.
-func nextToken(s string) (string, string) {
-	s = strings.TrimSpace(s)
-	if s == "" {
-		return "", ""
-	}
-	if s[0] == '"' || s[0] == '\'' {
-		quote := s[0]
-		for i := 1; i < len(s); i++ {
-			if s[i] == '\\' {
-				i++
-				continue
-			}
-			if s[i] == quote {
-				return s[:i+1], strings.TrimSpace(s[i+1:])
-			}
-		}
-		return s, ""
-	}
-	// Two-char operators.
-	if len(s) >= 2 {
-		two := s[:2]
-		if two == "==" || two == "!=" || two == ">=" || two == "<=" {
-			return two, strings.TrimSpace(s[2:])
-		}
-	}
-	// Single-char operators.
-	if s[0] == '=' || s[0] == '>' || s[0] == '<' || s[0] == '!' {
-		return string(s[0]), strings.TrimSpace(s[1:])
-	}
-	// Word.
-	end := 0
-	for end < len(s) && !isSpace(s[end]) && s[end] != '=' && s[end] != '!' &&
-		s[end] != '>' && s[end] != '<' && s[end] != '"' && s[end] != '\'' && s[end] != '(' && s[end] != ')' {
-		end++
-	}
-	return s[:end], strings.TrimSpace(s[end:])
-}
-
-func isSpace(b byte) bool {
-	return b == ' ' || b == '\t' || b == '\n' || b == '\r'
-}
-
-func unquote(s string) string {
-	if len(s) >= 2 && (s[0] == '"' || s[0] == '\'') && s[len(s)-1] == s[0] {
-		return s[1 : len(s)-1]
-	}
-	return s
-}
-
-// Ensure time is used (needed for future iat/exp checks in evalComparison).
-var _ = time.Now
-
 func parseConditionalCaddyfile(h httpcaddyfile.Helper) (caddyhttp.MiddlewareHandler, error) {
 	var c Conditional
 	for h.Next() {
-		args := h.RemainingArgs()
-		if len(args) > 0 {
-			c.Condition = strings.Join(args, " ")
-		}
+		c.Condition = conditionFromArgs(h)
 		// Parse the inner handler block, e.g.:
 		//   when environment.name = "preview" {
 		//       spike_arrest 10ps
@@ -775,3 +495,25 @@ var (
 
 // UnmarshalCaddyfile satisfies the interface.
 func (c *Conditional) UnmarshalCaddyfile(d *caddyfile.Dispenser) error { return nil }
+
+// conditionFromArgs rebuilds the condition from the directive's arguments. The
+// Caddyfile lexer strips quotes, so quoted arguments are re-quoted to keep
+// string literals with spaces or operators intact. A single quoted argument is
+// the whole condition.
+func conditionFromArgs(h httpcaddyfile.Helper) string {
+	var parts []string
+	var quoted []bool
+	for h.NextArg() {
+		parts = append(parts, h.Val())
+		quoted = append(quoted, h.Token().Quoted())
+	}
+	if len(parts) == 1 && quoted[0] {
+		return parts[0]
+	}
+	for i, p := range parts {
+		if quoted[i] {
+			parts[i] = `"` + strings.ReplaceAll(p, `"`, `\"`) + `"`
+		}
+	}
+	return strings.Join(parts, " ")
+}

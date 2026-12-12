@@ -119,11 +119,25 @@ per-handler logs are emitted for that request only. Tokens are issued via `POST 
 on the deploy server and carry the issuer's GCP identity (`debug_sub` log field).
 
 ```caddyfile
-flow_state
+flow_state {
+    base_path "/orders/v1"
+}
 ```
 
-No configuration options. The transpiler emits this automatically as the first
-handler in every route.
+| Option | Purpose | Required | Default |
+|---|---|---|---|
+| `base_path` | The proxy's base path. Must be a literal path starting with `/`: no whitespace, quotes, `\`, `{}`, `*`, `?`, `#` or `%`. Anything else fails provisioning | No | none (`proxy.pathsuffix` is the whole path) |
+
+The transpiler emits this as the first handler of every proxy endpoint route, with the endpoint's base path.
+
+`flow_state` fixes the path variables when the request arrives. Later rewrites such as `uri strip_prefix`, and policies that set a variable of the same name, don't change them. Each path is cleaned first: `//` is merged and `.` and `..` are resolved, so a path guard sees what Caddy's matchers and most backends see.
+
+| Variable | Value for `GET /orders/v1//admin/users?x=1` with base path `/orders/v1` |
+|---|---|
+| `proxy.basepath` | `/orders/v1` |
+| `request.path` | `/orders/v1/admin/users` |
+| `proxy.pathsuffix` | `/admin/users` (empty for a request to the base path itself) |
+| `request.uri` | `/orders/v1/admin/users?x=1` |
 
 ---
 
@@ -136,9 +150,31 @@ handler in every route.
 Evaluates an Apigee condition expression at request time. Invokes the inner handler
 only when the condition is true; otherwise falls through to the next handler.
 
-Supports: `AND`, `OR`, `NOT`, `=`, `!=`, `MatchesPath`, `Matches`, `StartsWith`,
-`>`, `<`, `>=`, `<=`, and flow variables (`request.verb`, `proxy.pathsuffix`,
-`request.header.*`, `environment.name`, arbitrary flow vars).
+The condition is parsed once when the config loads. A condition the evaluator can't fully parse never matches, including under `NOT`, and is logged once at warn level. That covers unknown operators, unbalanced parentheses, leftover tokens, unterminated strings, invalid regular expressions and unsupported `request.*` variables. This fails closed: a step guarded by such a condition never runs.
+
+| Operator | Aliases | Meaning |
+|---|---|---|
+| `=` | `==`, `Equals`, `Is` | Equal, case-sensitive |
+| `!=` | `NotEquals`, `IsNot` | Not equal, case-sensitive |
+| `:=` | `EqualsCaseInsensitive` | Equal, ignoring case |
+| `>` `>=` `<` `<=` | `GreaterThan`, `GreaterThanOrEquals`, `LesserThan`, `LesserThanOrEquals` | Numeric when both sides are numbers, otherwise string order |
+| `=\|` | `StartsWith` | Prefix, case-sensitive |
+| `~` | `Matches`, `Like` | Whole-value glob: `*` is any run of characters, `?` is one character |
+| `~~` | `JavaRegex` | Whole-value regular expression, in Go (RE2) syntax. Java-only syntax such as lookahead fails to parse |
+| `~/` | `MatchesPath`, `LikePath` | Path glob: `*` matches within one segment, a `**` segment matches zero or more segments. `**` inside a segment fails to parse |
+| `AND` `OR` `NOT` | `&&`, `\|\|`, `!` | `NOT` binds tightest, then `AND`, then `OR`. Parentheses group |
+
+Compare with the unquoted word `null` to test whether a variable is unset or empty. Strings take double or single quotes; `\"` inside a string is a literal quote. All matching runs in time linear in the request path for a given pattern.
+
+| Variable | Value |
+|---|---|
+| `request.verb` | HTTP method |
+| `request.path`, `proxy.pathsuffix`, `proxy.basepath`, `request.uri` | See [`flow_state`](#flow_state) |
+| `request.querystring` | Raw query string |
+| `request.header.<name>` | First value of the header |
+| `request.queryparam.<name>` | First value of the query parameter |
+| `client.ip` | Client IP as Caddy resolves it |
+| Any other name | The flow variable. Booleans and numbers set by `verify_jwt` or `js_callout` compare as their string form (`true`, `3`) |
 
 ```caddyfile
 when environment.name = "preview" {
@@ -154,7 +190,7 @@ when request.verb = "POST" AND proxy.pathsuffix = "/graphql" {
 }
 ```
 
-The condition is the bare arguments to `when` — no surrounding quotes needed.
+The condition is the arguments to `when`. Quoted arguments stay string literals. A single quoted argument is taken as the whole condition.
 
 ---
 

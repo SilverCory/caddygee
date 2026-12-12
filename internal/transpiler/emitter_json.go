@@ -138,7 +138,7 @@ func routeToJSON(route *Route) (caddyJSONRoute, error) {
 func handlerToJSON(h Handler) (json.RawMessage, error) {
 	switch v := h.(type) {
 	case FlowStateHandler:
-		return json.Marshal(map[string]string{"handler": "flow_state"})
+		return flowStateJSON(v)
 
 	case PolicyHandler:
 		// Merge the module ID into the policy's own config object.
@@ -254,4 +254,12 @@ func stripScheme(u string) string {
 		}
 	}
 	return u
+}
+
+func flowStateJSON(v FlowStateHandler) (json.RawMessage, error) {
+	m := map[string]string{"handler": "flow_state"}
+	if v.BasePath != "" {
+		m["base_path"] = v.BasePath
+	}
+	return json.Marshal(m)
 }

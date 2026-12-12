@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | unauthenticated internet client (precondition: a step or RouteRule condition with two or more `**` in a MatchesPath/Matches pattern) |
 | CWE | CWE-1333 Inefficient Regular Expression Complexity |
-| Status | Duplicate of POL-20 (same globMatch cost; kept for its test) |
+| Status | Fixed on release (Duplicate of POL-20, fixed with it) |
 
 ## Summary
 `globMatch` handles `**` by retrying the rest of the pattern at every offset of the remaining path, recursively, with no memoisation. Each additional `**` multiplies the work by the path length. The path is attacker-controlled and Go accepts request lines up to 1 MB. A 32 KB path against `/**/a/**/b` takes about 1.5 s of CPU, and the time grows faster than quadratically.

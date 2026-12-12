@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | unauthenticated internet client, depending on the proxy's conditions |
 | CWE | CWE-704 Incorrect Type Conversion or Cast |
-| Status | Open |
+| Status | Fixed on release (FlowState.GetString formats booleans, numbers and JSON values as strings) |
 
 ## Summary
 `FlowState.GetString` returns `""` for any non-string value. `verify_jwt` stores decoded claims with their JSON types (bool, float64, arrays) and `js_callout`'s `setVariable` stores `Export()`ed values (bool, int64, float64). Every consumer reads through `GetString`, so these variables look unset. In Apigee all flow variables compare as strings, so `jwt.VJ.decoded.claim.email_verified = false` or `blocked = true` work there; here they are always false and the guarded RaiseFault is skipped.

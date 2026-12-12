@@ -91,7 +91,6 @@ func polDeadFirestore(t *testing.T) *firestore.Client {
 // --- POL-01 -----------------------------------------------------------------
 
 func TestSecurity_POL01_ConditionPathIsNormalised(t *testing.T) {
-	securitytest.Open(t, "POL-01")
 	for _, p := range []string{"//admin/users", "/./admin/users", "/x/../admin/users"} {
 		r := polReq("GET", "/", polFS())
 		r.URL.Path = p
@@ -218,7 +217,6 @@ func FuzzPOLAssignMessageNoPlaceholderExpansion(f *testing.F) {
 // --- POL-05 -----------------------------------------------------------------
 
 func TestSecurity_POL05_NonStringFlowVarsCompareAsStrings(t *testing.T) {
-	securitytest.Open(t, "POL-05")
 	fs := polFS()
 	fs.Set("jwt.VJ.decoded.claim.email_verified", false)
 	fs.Set("jwt.VJ.decoded.claim.tier", float64(3))
@@ -269,7 +267,6 @@ func TestSecurity_POL05_NonStringFlowVarsCompareAsStrings(t *testing.T) {
 // --- POL-06 -----------------------------------------------------------------
 
 func TestSecurity_POL06_ConditionsEvaluateLikeApigee(t *testing.T) {
-	securitytest.Open(t, "POL-06")
 	fs := polFS()
 	fs.Set("role", "ADMIN")
 	r := polReq("GET", "/orders?debug=true", fs)
@@ -296,7 +293,6 @@ func TestSecurity_POL06_ConditionsEvaluateLikeApigee(t *testing.T) {
 }
 
 func TestSecurity_POL06_WhenKeepsQuotedValues(t *testing.T) {
-	securitytest.Open(t, "POL-06")
 	h, err := polParse(t, "when request.header.x-role = \"a b\" {\n raise_fault {\n status_code 403\n }\n}", parseConditionalCaddyfile)
 	if err != nil {
 		t.Fatal(err)
@@ -316,7 +312,6 @@ func FuzzPOLWhenPartialParseNeverTrue(f *testing.F) {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, expr string) {
-		securitytest.Open(t, "POL-06")
 		r := polReq("GET", "/", polFS())
 		r.Header.Set("A", "1")
 		full := expr + " @@unparseable@@"
@@ -851,7 +846,6 @@ func TestSecurity_POL19_DebugTokenNotForwardedUpstream(t *testing.T) {
 // --- POL-20 (new) -----------------------------------------------------------
 
 func TestSecurity_POL20_MatchesPathIsLinear(t *testing.T) {
-	securitytest.Open(t, "POL-20")
 	path := strings.Repeat("/a", 8000)
 	r := polReq("GET", "/", polFS())
 	r.URL.Path = path
