@@ -72,7 +72,7 @@ func TestAPIKeys_SyncThenVerify(t *testing.T) {
 	}
 	secrets := &memSecrets{versions: map[string][]string{}, readers: map[string][]string{}}
 	var out bytes.Buffer
-	if err := apikeys.Sync(ctx, apikeys.NewFirestoreStore(fs), secrets, apis, apikeys.Options{}, &out); err != nil {
+	if err := apikeys.Sync(ctx, apikeys.NewFirestoreStore(fs), secrets, apis, apikeys.Options{Owner: "test-owner"}, &out); err != nil {
 		t.Fatalf("sync: %v\n%s", err, out.String())
 	}
 	t.Log(out.String())
@@ -81,7 +81,7 @@ func TestAPIKeys_SyncThenVerify(t *testing.T) {
 
 	// A second sync against real Firestore finds nothing to change.
 	out.Reset()
-	if err := apikeys.Sync(ctx, apikeys.NewFirestoreStore(fs), secrets, apis, apikeys.Options{}, &out); err != nil || out.Len() != 0 {
+	if err := apikeys.Sync(ctx, apikeys.NewFirestoreStore(fs), secrets, apis, apikeys.Options{Owner: "test-owner"}, &out); err != nil || out.Len() != 0 {
 		t.Fatalf("second sync: err %v, changes:\n%s", err, out.String())
 	}
 

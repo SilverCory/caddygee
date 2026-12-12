@@ -40,7 +40,9 @@ An empty file is valid: the product is created with no consumers. The product's 
 
 Every document carries `managed_by: caddygee-cli consumers`. `sync` never changes or removes a document without it, with one exception: an existing `api_products/<api>` is taken over, because products hold no secrets. An unmanaged app with the same ID fails that consumer, and the rest carry on.
 
-Managed consumers and products that no file lists are reported, and removed only with `--prune`: the app, its key and its secret are deleted.
+Products and apps also record the project that owns them: `--owner-project`, the project that deploys the proxies, which defaults to `--project`. caddygee only accepts a key on routes deployed by its owner. `sync` fails a product or app that belongs to another project instead of changing it.
+
+Managed consumers and products that no file lists are reported, and removed only with `--prune`: the app, its key and its secret are deleted. `--prune` only removes the owner project's documents.
 
 The gateway caches keys, apps and products for 5 minutes, so a revoked or rotated key keeps working for up to 5 minutes.
 

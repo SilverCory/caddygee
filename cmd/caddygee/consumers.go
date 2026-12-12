@@ -52,6 +52,7 @@ func consumersSyncCmd() *cobra.Command {
 		dir            string
 		file           string
 		project        string
+		owner          string
 		database       string
 		secretLocation string
 		prune          bool
@@ -69,12 +70,20 @@ revokes the key but keeps the secret.
 Documents this command didn't create are never changed or removed, except an
 api_products document, which is taken over when a consumers file names it.
 
+Products and apps belong to --owner-project, the project that deploys the
+proxies: caddygee only accepts their keys on that project's routes. A product
+or app owned by another project is never changed, and --prune only removes
+the owner's.
+
 Uses Application Default Credentials. They need roles/datastore.user on the
 Firestore project, and on the secrets: create, IAM policy and version access.`,
 		SilenceUsage: true,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if secretLocation == "" {
 				return errors.New("--secret-location is required")
+			}
+			if owner == "" {
+				owner = project
 			}
 			apis, err := apikeys.Load(dir, file)
 			if err != nil {
@@ -94,7 +103,7 @@ Firestore project, and on the secrets: create, IAM policy and version access.`,
 				apikeys.NewFirestoreStore(fs),
 				apikeys.NewSecretManager(sm, project, secretLocation),
 				apis,
-				apikeys.Options{Prune: prune, DryRun: dryRun},
+				apikeys.Options{Prune: prune, DryRun: dryRun, Owner: owner},
 				cmd.OutOrStdout())
 		},
 	}
@@ -102,6 +111,7 @@ Firestore project, and on the secrets: create, IAM policy and version access.`,
 	f.StringVarP(&dir, "dir", "d", "", "Directory of proxy folders, each <api>/apiproxy (required)")
 	f.StringVarP(&file, "file", "f", apikeys.DefaultFileName, "Consumers file name read from each proxy folder, e.g. consumers-prod.yaml")
 	f.StringVar(&project, "project", "", "Project holding caddygee's Firestore database and the key secrets (required)")
+	f.StringVar(&owner, "owner-project", "", "Project that deploys these proxies and owns their products and apps (default: --project)")
 	f.StringVar(&database, "database", "(default)", "Firestore database; must match caddygee's FIRESTORE_DATABASE_ID")
 	f.StringVar(&secretLocation, "secret-location", "", "Region new key secrets are replicated to (required)")
 	f.BoolVar(&prune, "prune", false, "Remove apps, keys, secrets and products this command created that no consumers file lists")

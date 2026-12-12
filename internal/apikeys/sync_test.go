@@ -130,6 +130,9 @@ func newEnv() *env {
 
 func (e *env) sync(t *testing.T, apis []API, opts Options) string {
 	t.Helper()
+	if opts.Owner == "" {
+		opts.Owner = testOwner
+	}
 	var out bytes.Buffer
 	if err := Sync(context.Background(), e.store, e.secrets, apis, opts, &out); err != nil {
 		t.Fatalf("Sync: %v\n%s", err, out.String())
@@ -299,7 +302,7 @@ func TestSyncRefusesUnmanagedApp(t *testing.T) {
 	e := newEnv()
 	e.store.apps[bffApp] = App{Name: "someone else's"}
 	var out bytes.Buffer
-	err := Sync(context.Background(), e.store, e.secrets, olaAPI(bff(1, true)), Options{}, &out)
+	err := Sync(context.Background(), e.store, e.secrets, olaAPI(bff(1, true)), Options{Owner: testOwner}, &out)
 	if err == nil || !strings.Contains(out.String(), "remove it or rename the consumer") {
 		t.Fatalf("err = %v, out:\n%s", err, out.String())
 	}
@@ -312,7 +315,7 @@ func TestSyncSecretFailureLeavesNoUsableKey(t *testing.T) {
 	e := newEnv()
 	e.secrets.failAdd = true
 	var out bytes.Buffer
-	if err := Sync(context.Background(), e.store, e.secrets, olaAPI(bff(1, true)), Options{}, &out); err == nil {
+	if err := Sync(context.Background(), e.store, e.secrets, olaAPI(bff(1, true)), Options{Owner: testOwner}, &out); err == nil {
 		t.Fatal("want an error")
 	}
 	if len(e.store.keys) != 0 || len(e.store.apps) != 0 {
@@ -328,5 +331,54 @@ func TestSyncSecretFailureLeavesNoUsableKey(t *testing.T) {
 func TestHashMatchesGateway(t *testing.T) {
 	if Hash("abc") != apigeecompat.HashKey("abc") {
 		t.Error("Hash differs from the hash verify_api_key looks keys up by")
+	}
+}
+
+const testOwner = "proj-owner"
+
+func ordersAPI() []API {
+	return []API{{Name: "orders", BasePaths: []string{"/orders"}, Consumers: []Consumer{
+		{Name: "web", Readers: []string{"serviceAccount:web@p.iam.gserviceaccount.com"}, Rotation: 1, Enabled: true},
+	}}}
+}
+
+func TestSyncRecordsOwner(t *testing.T) {
+	e := newEnv()
+	e.sync(t, ordersAPI(), Options{})
+	if p := e.store.products["orders"].Project; p != testOwner {
+		t.Errorf("product project = %q, want %q", p, testOwner)
+	}
+	if p := e.store.apps[AppID("orders", "web")].Project; p != testOwner {
+		t.Errorf("app project = %q, want %q", p, testOwner)
+	}
+}
+
+func TestSyncLeavesAnotherOwnersDocuments(t *testing.T) {
+	e := newEnv()
+	e.sync(t, ordersAPI(), Options{Owner: "proj-other"})
+	var out bytes.Buffer
+	if err := Sync(context.Background(), e.store, e.secrets, ordersAPI(), Options{Owner: testOwner}, &out); err == nil {
+		t.Error("Sync changed another project's product and app")
+	}
+	if p := e.store.products["orders"].Project; p != "proj-other" {
+		t.Errorf("product project changed to %q", p)
+	}
+
+	out.Reset()
+	if err := Sync(context.Background(), e.store, e.secrets, nil, Options{Owner: testOwner, Prune: true}, &out); err != nil {
+		t.Fatalf("prune: %v\n%s", err, out.String())
+	}
+	if _, ok := e.store.apps[AppID("orders", "web")]; !ok {
+		t.Error("--prune removed another project's app")
+	}
+	if _, ok := e.store.products["orders"]; !ok {
+		t.Error("--prune removed another project's product")
+	}
+}
+
+func TestSyncRequiresOwner(t *testing.T) {
+	e := newEnv()
+	if err := Sync(context.Background(), e.store, e.secrets, nil, Options{}, &bytes.Buffer{}); err == nil {
+		t.Error("Sync ran without an owner project")
 	}
 }

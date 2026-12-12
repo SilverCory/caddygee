@@ -25,6 +25,9 @@ type Product struct {
 	QuotaInterval int64    `firestore:"quota_interval"`
 	QuotaTimeUnit string   `firestore:"quota_timeunit"`
 	ManagedBy     string   `firestore:"managed_by"`
+	// Project owns the product. The gateway only accepts its keys on that
+	// project's routes.
+	Project string `firestore:"project"`
 }
 
 // App is an apps document. ConsumerKey is the hash of its current key.
@@ -37,6 +40,7 @@ type App struct {
 	Rotation    int64    `firestore:"rotation"`
 	Secret      string   `firestore:"secret"`
 	ManagedBy   string   `firestore:"managed_by"`
+	Project     string   `firestore:"project"`
 }
 
 // Key is an api_keys document, stored under the key's hash.
@@ -80,6 +84,10 @@ type Options struct {
 	// doesn't list.
 	Prune  bool
 	DryRun bool
+	// Owner is the project whose routes use these products: the project that
+	// deploys the proxies. Products and apps record it, Sync won't change a
+	// document owned by another project, and Prune only removes Owner's.
+	Owner string
 }
 
 // Hash is the api_keys document ID for a key; verify_api_key looks keys up by it.
@@ -110,6 +118,9 @@ type syncer struct {
 // files. It reports each change to out and carries on after a failure,
 // returning an error if any change failed.
 func Sync(ctx context.Context, store Store, secrets Secrets, apis []API, opts Options, out io.Writer) error {
+	if opts.Owner == "" {
+		return fmt.Errorf("an owner project is required")
+	}
 	s := &syncer{store: store, secrets: secrets, opts: opts, out: out, newKey: NewKey}
 	return s.run(ctx, apis)
 }
@@ -140,7 +151,7 @@ func (s *syncer) run(ctx context.Context, apis []API) error {
 		report(fmt.Errorf("listing managed apps: %w", err))
 	}
 	for _, id := range sortedKeys(apps) {
-		if !wantApps[id] {
+		if !wantApps[id] && apps[id].Project == s.opts.Owner {
 			report(s.removeApp(ctx, id, apps[id]))
 		}
 	}
@@ -149,7 +160,7 @@ func (s *syncer) run(ctx context.Context, apis []API) error {
 		report(fmt.Errorf("listing managed products: %w", err))
 	}
 	for _, id := range sortedKeys(products) {
-		if !wantProducts[id] {
+		if !wantProducts[id] && products[id].Project == s.opts.Owner {
 			report(s.removeProduct(ctx, id))
 		}
 	}
@@ -176,10 +187,14 @@ func (s *syncer) syncProduct(ctx context.Context, api API) error {
 		QuotaInterval: api.QuotaInterval,
 		QuotaTimeUnit: api.QuotaTimeUnit,
 		ManagedBy:     ManagedBy,
+		Project:       s.opts.Owner,
 	}
 	cur, err := s.store.GetProduct(ctx, api.Name)
 	if err != nil {
 		return fmt.Errorf("product %s: %w", api.Name, err)
+	}
+	if cur != nil && cur.Project != "" && cur.Project != s.opts.Owner {
+		return fmt.Errorf("product %s belongs to project %s; rename the proxy folder", api.Name, cur.Project)
 	}
 	switch {
 	case cur == nil:
@@ -209,6 +224,9 @@ func (s *syncer) syncApp(ctx context.Context, api, id string, c Consumer) error 
 	if cur != nil && cur.ManagedBy != ManagedBy {
 		return fmt.Errorf("app %s: a document not created by %s already has this ID; remove it or rename the consumer", id, ManagedBy)
 	}
+	if cur != nil && cur.Project != s.opts.Owner {
+		return fmt.Errorf("app %s belongs to project %q; rename the consumer", id, cur.Project)
+	}
 	exists, err := s.secrets.Exists(ctx, secretID)
 	if err != nil {
 		return fmt.Errorf("secret %s: %w", secretID, err)
@@ -226,6 +244,7 @@ func (s *syncer) syncApp(ctx context.Context, api, id string, c Consumer) error 
 		Rotation:    c.Rotation,
 		Secret:      secretID,
 		ManagedBy:   ManagedBy,
+		Project:     s.opts.Owner,
 	}
 
 	var key *Key
@@ -368,13 +387,13 @@ func (s *syncer) removeProduct(ctx context.Context, id string) error {
 func productEqual(a, b Product) bool {
 	return a.Name == b.Name && slices.Equal(a.BasePaths, b.BasePaths) &&
 		a.QuotaLimit == b.QuotaLimit && a.QuotaInterval == b.QuotaInterval &&
-		a.QuotaTimeUnit == b.QuotaTimeUnit && a.ManagedBy == b.ManagedBy
+		a.QuotaTimeUnit == b.QuotaTimeUnit && a.ManagedBy == b.ManagedBy && a.Project == b.Project
 }
 
 func appEqual(a, b App) bool {
 	return a.Name == b.Name && a.DeveloperID == b.DeveloperID && a.Status == b.Status &&
 		slices.Equal(a.ProductIDs, b.ProductIDs) && a.ConsumerKey == b.ConsumerKey &&
-		a.Rotation == b.Rotation && a.Secret == b.Secret && a.ManagedBy == b.ManagedBy
+		a.Rotation == b.Rotation && a.Secret == b.Secret && a.ManagedBy == b.ManagedBy && a.Project == b.Project
 }
 
 func sortedKeys[V any](m map[string]V) []string {
