@@ -41,7 +41,10 @@ Things a tenant can do with one fragment:
 | `respond "{env.DEBUG_SIGNING_KEY}"` or `{$VAR}` | Return any environment variable of the Caddy process |
 | `root * /` + `file_server` | Serve any file the `caddy` user can read |
 | `reverse_proxy http://169.254.169.254 { header_up Metadata-Flavor Google ... }` | Fetch an OAuth access token for the gateway's service account (config bucket, Firestore, ID-token minting) |
-| `log { output file <path> }` | Write log files anywhere the `caddy` user can write, for example `/etc/caddy` |
+| `log { output file <path> }` | Write log files anywhere the `caddy` user can write, for example `/etc/caddy`. `caddy adapt --validate` already creates the file at Gate 1, as the deploy-server process, before anything is stored |
+| `respond "{file./etc/passwd}"` | Return any readable file through the `{file.*}` placeholder, without `file_server` |
+| `templates` + `{{env "VAR"}}` | Return any environment variable through the template engine, without `{env.*}` |
+| `metrics` | Publish Caddy's Prometheus metrics, covering every tenant's traffic |
 
 ## Reproduction
 Integration PoC (in a scratch copy of the repo, harness unchanged): `/tmp/claude-1000/-home-cory-Documents-Workspaces-caddygee/5aa3a0ca-ede2-4566-afa6-f929f74e098b/scratchpad/review-SRV/repo/integration/srv_poc_test.go`, run with `go test -tags integration ./integration/ -run TestSRVPoC -v`. The gateway was started with `DEBUG_SIGNING_KEY=super-secret-signing-key`, and project `tenant-evil` deployed:

@@ -1,0 +1,8 @@
+<RaiseFault name="Block-Admin">
+  <FaultResponse>
+    <Set>
+      <Payload contentType="application/json">{"error":"forbidden"}</Payload>
+      <StatusCode>403</StatusCode>
+    </Set>
+  </FaultResponse>
+</RaiseFault>

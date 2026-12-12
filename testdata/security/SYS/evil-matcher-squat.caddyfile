@@ -1,0 +1,8 @@
+	# Defines tenant A's endpoint matcher name before tenant A deploys.
+	@orders__endpoint_default {
+		path /orders-squat/*
+	}
+
+	route @orders__endpoint_default {
+		reverse_proxy UPSTREAM
+	}

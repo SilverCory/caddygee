@@ -25,9 +25,9 @@ data, err := os.ReadFile(path)
 ## Reproduction
 Bundle with `policies/JS-1.xml`:
 ```xml
-<Javascript name="JS-1"><ResourceURL>jsc://../../../ci-secret.env</ResourceURL></Javascript>
+<Javascript name="JS-1"><ResourceURL>jsc://../../../../ci-secret.env</ResourceURL></Javascript>
 ```
-and a file `ci-secret.env` containing `TOP_SECRET=hunter2` three levels up. `caddygee-cli transpile -i b --fragment` emits:
+and a file `ci-secret.env` containing `TOP_SECRET=hunter2` beside the bundle folder `b` (four levels up from `b/apiproxy/resources/jsc`). `caddygee-cli transpile -i b --fragment` emits:
 ```text
 js_callout JS-1 {
     source `TOP_SECRET=hunter2

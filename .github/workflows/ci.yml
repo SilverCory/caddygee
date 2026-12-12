@@ -5,15 +5,28 @@ on:
     branches: ["**"]
     tags-ignore: ["**"]
   pull_request:
+  schedule:
+    # Weekly, so newly published vulnerabilities and fuzz finds surface
+    # without a code change.
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
     name: Test
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
           cache: true
@@ -21,34 +34,137 @@ jobs:
       - name: vet
         run: go vet ./...
 
+      # Includes the TestSecurity_* tests. Tests for open findings skip; see
+      # docs/security-standards.md.
       - name: test
         run: go test -race -count=1 ./...
+
+  security:
+    name: Security findings
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # Fails if a test still skips for a finding marked fixed, and lists every
+      # open finding in the job summary.
+      - name: open findings
+        run: |
+          go test -count=1 -v -run TestOpenFindingsMatchReview ./internal/securitytest/ | tee open.log
+          {
+            echo "### Open security findings"
+            echo
+            grep -o 'open: [A-Z]*-[0-9]*' open.log | sed 's/^open: /- /' || echo "None"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  vulncheck:
+    name: govulncheck
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    # Reachable vulnerabilities are known and tracked as SUP-03. Remove this
+    # once the dependencies and toolchain are upgraded, so new ones block.
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: govulncheck
+        run: |
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
+          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -tags integration ./...
+
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { pkg: ./internal/condition, target: FuzzConditionParseNeverPanics }
+          - { pkg: ./internal/condition, target: FuzzConditionMatcherNotMorePermissive }
+          - { pkg: ./internal/transpiler, target: FuzzBundleValueCannotEscapeDirective }
+          - { pkg: ./internal/deployclient, target: FuzzMakePlan }
+          - { pkg: ./internal/deployclient, target: FuzzNewURL }
+          - { pkg: ./cmd/caddygee-server, target: FuzzSecurity_SRV01_AcceptedFragmentStaysInTenantRoutes }
+          - { pkg: ./modules/apigeecompat, target: FuzzWhenMalformedConditionNeverTrue }
+          - { pkg: ./modules/apigeecompat, target: FuzzVerifyJWTToken }
+          - { pkg: ./modules/apigeecompat, target: FuzzAPIKeyProductMatching }
+          - { pkg: ./modules/apigeecompat, target: FuzzAuthCaddyfileParse }
+          - { pkg: ./modules/apigeecompat, target: FuzzPOLAssignMessageNoPlaceholderExpansion }
+          - { pkg: ./modules/apigeecompat, target: FuzzPOLWhenPartialParseNeverTrue }
+          - { pkg: ./modules/apigeecompat, target: FuzzPOLJavaScriptTimeBudget }
+          - { pkg: ./modules/apigeecompat, target: FuzzPOLCORSNoReflectionWithCredentials }
+          - { pkg: ./modules/apigeecompat, target: FuzzPOLExtractVarsProtectedNames }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # Targets gated on an open finding skip. A crash leaves its input in
+      # testdata/fuzz/, uploaded below so it can be added as a seed.
+      - name: fuzz
+        run: go test ${{ matrix.pkg }} -run '^$' -fuzz '^${{ matrix.target }}$' -fuzztime 60s
+
+      - name: upload failing input
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: "**/testdata/fuzz/${{ matrix.target }}/"
 
   integration:
     name: Integration tests
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
 
-      - name: Run integration tests
+      # The Firestore-backed security tests skip without the emulator.
+      - name: start Firestore emulator
         run: |
-          docker build \
-            --file Dockerfile.test \
-            --tag caddygee-test:ci \
-            --progress plain \
-            .
-          docker run --rm caddygee-test:ci
+          docker run -d --name firestore -p 8681:8681 \
+            gcr.io/google.com/cloudsdktool/google-cloud-cli@sha256:34b10d26e896ca92e48dca29a25aeece7ed6bc8b6a01da3b78978353e17af849 \
+            gcloud emulators firestore start --host-port=0.0.0.0:8681
+          for _ in $(seq 60); do curl -fs http://127.0.0.1:8681 >/dev/null && exit 0; sleep 2; done
+          docker logs firestore
+          exit 1
+
+      - name: integration tests
+        env:
+          FIRESTORE_EMULATOR_HOST: 127.0.0.1:8681
+        run: go test -tags integration -race -count=1 -timeout 1200s ./integration/
 
   build:
     name: Build binaries
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
           cache: true

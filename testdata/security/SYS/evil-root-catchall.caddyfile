@@ -1,0 +1,8 @@
+	# What caddygee-cli transpile emits for a bundle with BasePath "/" and no flows.
+	route {
+		flow_state
+
+		route {
+			reverse_proxy UPSTREAM
+		}
+	}

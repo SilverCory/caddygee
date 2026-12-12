@@ -1,0 +1,5 @@
+<TargetEndpoint name="default">
+  <HTTPTargetConnection>
+    <URL>http://UPSTREAM_PLACEHOLDER</URL>
+  </HTTPTargetConnection>
+</TargetEndpoint>

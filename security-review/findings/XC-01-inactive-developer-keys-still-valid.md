@@ -3,7 +3,7 @@
 | Field | Detail |
 |---|---|
 | Severity | Medium |
-| Confidence | Likely (read in code, not run) |
+| Confidence | Confirmed (reproduced) |
 | Component | caddygee-server developer API and `verify_api_key` |
 | Location | `cmd/caddygee-server/apikeys.go:158-170`, `modules/apigeecompat/verify_api_key.go` (no developer lookup) |
 | Affects | master, fix/preflow-scope, #10, #11 |
@@ -19,7 +19,11 @@
 - `modules/apigeecompat/verify_api_key.go`: the resolution chain is `api_keys/<hash>` → `apps/<app_id>` (status must be `approved`) → `api_products/<id>`. `developer_id` is only copied into a flow variable.
 
 ## Reproduction
-Not run. Create a developer, app and key through the admin API, `DELETE /developers/<id>`, then call a proxy with the key. Expect 200 after the 5-minute cache window, where Apigee would return 401.
+`TestSecurity_XC01_InactiveDeveloperKeysRejected` (`integration/security_sys_test.go`, needs the Firestore emulator) creates a product, developer, app and key through the server's admin API, calls `DELETE /developers/<id>` (developer status becomes `inactive`), then calls a proxy with the key for the first time, so no cache is involved:
+
+```
+key of a deactivated developer got 200, want 401: deactivating a developer must revoke its apps' keys
+```
 
 ## Impact
 An operator who deactivates a developer to cut off access, for example after a leaked key or offboarding, believes access is revoked when it isn't.
