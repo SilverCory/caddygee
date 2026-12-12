@@ -37,6 +37,23 @@ Cloud Run: caddygee
     └── :9090  caddygee-server (deploy endpoint, internal only)
 ```
 
+### Request paths the gateway rejects
+
+Caddy's `path` matcher decodes and cleans the request path, while `uri strip_prefix`, `verify_api_key` and upstreams see the raw or decoded form. So that every step works on the same path, the gateway answers `400` before any route runs when the path can be read more than one way.
+
+| Rejected in the path (not the query string) | Example |
+|---|---|
+| Encoded slash, backslash or dot: `%2f`, `%5c`, `%2e`, any case | `/orders/..%2fpayments` |
+| Backslash or a control character, including encoded ones like `%00` | `/orders/..\payments` |
+| `.` or `..` segments | `/orders/./list`, `/orders/x/../list` |
+| Empty segments | `//orders/list`, `/orders//list` |
+
+Other percent-encoding, such as `%20` for a space, works as before. A trailing slash is allowed.
+
+### Front end requirements
+
+Caddy accepts a request that carries both `Content-Length` and `Transfer-Encoding: chunked`, frames it by the chunked encoding and keeps the connection open (RFC 9112 section 6.3 says it should close it). Behind Google's front end this is harmless. Don't expose caddygee directly, or behind another proxy, unless that proxy rejects or normalises such requests; otherwise a client can smuggle a second request past it.
+
 ## Environment variables (Cloud Run)
 
 | Variable | Default | Purpose |
@@ -49,7 +66,7 @@ Cloud Run: caddygee
 | `TRUSTED_PROXIES` | GCP LB ranges | Space-separated CIDRs written into the global options block |
 | `FIRESTORE_PROJECT_ID` | Detected from metadata server | Adds a `firestore_app` block for this project to the global options, enabling Firestore for `verify_api_key`, `quota` and `kvm`. Without it `verify_api_key` returns 503. The service account needs `roles/datastore.user` |
 | `FIRESTORE_DATABASE_ID` | `(default)` | Firestore database for `firestore_app` |
-| `CADDYGEE_ALLOWED_CALLERS` | Any service account | Comma-separated service account emails allowed to call `/deploy`. Unset, any Google service account that can mint a token for `CADDYGEE_AUDIENCE` can deploy, so set it in every real environment |
+| `CADDYGEE_ALLOWED_CALLERS` | Nobody | Comma-separated service account emails allowed to call `/deploy`. Required: unset or empty, `/deploy` rejects every caller with `401`, and the server logs a warning at startup |
 | `CADDYGEE_PATH_OWNERS` | First project to use a prefix or audience owns it | Path prefixes and ID token audiences assigned to projects, as `project=/prefix,project=https://service-url`. Only the assigned project can route an assigned prefix (or anything under it) or have the gateway mint tokens for an assigned audience. Set it for the prefixes and services that matter, so no other project can claim them first |
 | `CADDYGEE_ADMIN_CALLERS` | Nobody | Operators who may manage any project's developers, apps and products through the admin API, and issue debug tokens. Service accounts in `CADDYGEE_ALLOWED_CALLERS` may manage only their own project's |
 | `CONFIG_SYNC_INTERVAL` | `30s` | How often each instance checks the bucket and reloads if fragments changed. `/deploy` reloads only the instance that serves it; this is how the rest catch up. `0` disables it |

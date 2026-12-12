@@ -396,7 +396,6 @@ func TestSecurity_SRV02_DeployRejectsFragmentsAffectingOtherTenants(t *testing.T
 // ─── SRV-03: empty allowlist must allow nobody ───────────────────────────────
 
 func TestSecurity_SRV03_EmptyAllowlistAllowsNobody(t *testing.T) {
-	securitytest.Open(t, "SRV-03")
 	s := &deployServer{allowedCallers: parseAllowedCallers("")}
 	if s.callerAllowed("anyone@unrelated-project.iam.gserviceaccount.com") {
 		t.Error("callerAllowed accepted an arbitrary service account with CADDYGEE_ALLOWED_CALLERS unset; an empty allowlist must allow nobody")
@@ -404,7 +403,6 @@ func TestSecurity_SRV03_EmptyAllowlistAllowsNobody(t *testing.T) {
 }
 
 func TestSecurity_SRV03_DeployRejectsUnlistedCallerWhenAllowlistUnset(t *testing.T) {
-	securitytest.Open(t, "SRV-03")
 	useTestGoogleKeys(t)
 	h := newSrvHarness(t)
 	h.s.verifyToken = nil // real idtoken.Validate path
@@ -706,7 +704,7 @@ func srvOwnedRoutes(loaded []byte) map[string]bool {
 	owned := map[string]bool{}
 	for _, s := range cfg.Apps.HTTP.Servers {
 		for _, r := range s.Routes {
-			if srvIsGatewayNotFound(r) {
+			if srvIsGatewayNotFound(r) || srvIsGatewayPathGuard(r) {
 				owned[canonicalRoute(r)] = true
 			}
 			for _, p := range srvPaths(r.(map[string]any)["match"]) {
@@ -867,8 +865,8 @@ func FuzzSecurity_SRV01_AcceptedFragmentStaysInTenantRoutes(f *testing.F) {
 		f.Fatalf("baseline deploy: %d %s", rec.Code, rec.Body)
 	}
 	owned := srvOwnedRoutes(h.admin.last())
-	if len(owned) != 3 {
-		f.Fatalf("expected the /health, /deploy and not-found routes in the baseline config, found %d", len(owned))
+	if len(owned) != 4 {
+		f.Fatalf("expected the path guard, /health, /deploy and not-found routes in the baseline config, found %d", len(owned))
 	}
 	f.Fuzz(func(t *testing.T, frag string) {
 		before := len(h.admin.loads)
@@ -888,6 +886,17 @@ func FuzzSecurity_SRV01_AcceptedFragmentStaysInTenantRoutes(f *testing.F) {
 
 // srvIsGatewayNotFound reports whether r is the server-generated route that
 // answers 404 for paths no tenant owns. Tenant routes always have a matcher.
+// srvIsGatewayPathGuard matches the server-level reject_ambiguous_path route. Fragments
+// can't use that handler, so only the gateway emits it.
+func srvIsGatewayPathGuard(r any) bool {
+	route, _ := r.(map[string]any)
+	if route["match"] != nil {
+		return false
+	}
+	b, _ := json.Marshal(route["handle"])
+	return string(b) == `[{"handler":"reject_ambiguous_path"}]`
+}
+
 func srvIsGatewayNotFound(r any) bool {
 	route, _ := r.(map[string]any)
 	if route["match"] != nil {
