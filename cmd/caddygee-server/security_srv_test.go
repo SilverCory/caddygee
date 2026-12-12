@@ -352,7 +352,6 @@ func writeImportTarget(t testing.TB) {
 }
 
 func TestSecurity_SRV01_DeployRejectsFragmentsReachingGatewayInternals(t *testing.T) {
-	securitytest.Open(t, "SRV-01")
 	writeImportTarget(t)
 	h := newSrvHarness(t)
 	for name, frag := range srvEscapeFragments {
@@ -419,7 +418,6 @@ func TestSecurity_SRV03_DeployRejectsUnlistedCallerWhenAllowlistUnset(t *testing
 // ─── SRV-04: validation errors must not disclose server files or env ─────────
 
 func TestSecurity_SRV04_ValidationErrorsDoNotDiscloseFilesOrEnv(t *testing.T) {
-	securitytest.Open(t, "SRV-04")
 	const envCanary = "srv04-env-canary-7f3a9c"
 	const fileCanary = "srv04-file-canary-b81d2e"
 	t.Setenv("SRV04_SECRET", envCanary)
@@ -845,7 +843,6 @@ func srvInternalDial(dial string) bool {
 }
 
 func FuzzSecurity_SRV01_AcceptedFragmentStaysInTenantRoutes(f *testing.F) {
-	securitytest.Open(f, "SRV-01")
 	f.Add("route /orders/* {\n\trespond \"ok\" 200\n}")
 	f.Add("@orders_get {\n\tpath /orders/*\n\tmethod GET\n}\nroute @orders_get {\n\treverse_proxy https://orders.example.com\n}")
 	for _, frag := range srvEscapeFragments {

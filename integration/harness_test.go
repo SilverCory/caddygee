@@ -421,6 +421,9 @@ func startGatewayWithOpts(t *testing.T, envName string, extraEnv []string) *gate
 		"CADDYGEE_STATIC_OUTBOUND_TOKEN=test-mesh-token",
 		"DEPLOY_PORT="+deployPort,
 		"CADDY_ADMIN=localhost:"+adminPort,
+		// Test upstreams run on 127.0.0.1, which the fragment policy rejects
+		// in production.
+		"CADDYGEE_TEST_ALLOW_LOOPBACK_UPSTREAMS=1",
 		"CADDY_BIN="+caddyBin,
 		"CADDYFILE_PATH="+caddyfilePath,
 		"LISTEN_ADDRESS=:"+caddyPort,

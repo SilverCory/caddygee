@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | tenant with deploy rights (any Google service account by default, see SRV-03) |
 | CWE | CWE-94 Improper Control of Generation of Code ('Code Injection') |
-| Status | Open |
+| Status | Fixed on security/fixes (fragment policy; admin API on a Unix socket) |
 
 ## Summary
 `/deploy` accepts any Caddyfile text as a fragment and pastes it verbatim into the shared server block. The only checks are that `caddy adapt --validate` accepts it. A tenant can therefore use every built-in Caddy directive and placeholder, so it can publish the unauthenticated Caddy admin API, the deploy server's internal port, the gateway's environment variables, the container filesystem and the GCP metadata server on the public listener.

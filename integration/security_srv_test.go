@@ -42,7 +42,6 @@ func srvGet(t *testing.T, gw *gatewayHandle, path string) (int, string) {
 // SRV-01 and SUP-01: a tenant fragment must not publish gateway internals on
 // the public listener. The attacker is any tenant; the reader is any client.
 func TestSecurity_SRV01_FragmentCannotExposeGatewayInternals(t *testing.T) {
-	securitytest.Open(t, "SRV-01")
 	const canary = "srv01-signing-key-canary"
 	gw := startGatewayWithOpts(t, "test", []string{"DEBUG_SIGNING_KEY=" + canary})
 
@@ -84,12 +83,10 @@ func TestSecurity_SRV01_FragmentCannotExposeGatewayInternals(t *testing.T) {
 				return strings.Contains(b, "unauthorized") || strings.Contains(b, "deploy endpoint")
 			},
 		},
-		{
-			name:     "loopback service",
-			fragment: "route /pwn-loop/* {\n\treverse_proxy " + strings.TrimPrefix(internal.URL, "http://") + "\n}",
-			path:     "/pwn-loop/x",
-			leaked:   func(_ int, b string) bool { return internalHits.Load() > 0 },
-		},
+		// Loopback upstreams in general are covered by the unit test
+		// TestSecurity_SRV01_DeployRejectsFragmentsReachingGatewayInternals: the
+		// harness allows them (CADDYGEE_TEST_ALLOW_LOOPBACK_UPSTREAMS) so its own
+		// upstreams work, apart from the deploy and admin ports tested above.
 	}
 	for i, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -171,7 +168,6 @@ func srvDelete(gw *gatewayHandle, project, service string) {
 
 // SRV-04: the deploy response must not echo files read by `import`.
 func TestSecurity_SRV04_ImportDoesNotDiscloseServerFiles(t *testing.T) {
-	securitytest.Open(t, "SRV-04")
 	const canary = "srv04-signing-key-canary"
 	gw := startGatewayWithOpts(t, "test", []string{"DEBUG_SIGNING_KEY=" + canary, "CONFIG_SYNC_INTERVAL=0"})
 	code, body := srvDeploy(t, gw, "tenant-evil", "imp", "import /proc/self/environ")
@@ -266,7 +262,6 @@ func TestSecurity_SRV06_ColdStartSurvivesConflictingFragments(t *testing.T) {
 // SRV-10: a fragment must not be able to take the whole listener, including
 // /deploy, offline.
 func TestSecurity_SRV10_FragmentCannotTakeGatewayOffline(t *testing.T) {
-	securitytest.Open(t, "SRV-10")
 	cases := map[string]string{
 		"bind to loopback":       "bind 127.0.0.2",
 		"tls on the listener":    "tls internal",

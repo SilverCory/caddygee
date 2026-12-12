@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | tenant with deploy rights |
 | CWE | CWE-209 Generation of Error Message Containing Sensitive Information |
-| Status | Open |
+| Status | Fixed on security/fixes (fragment policy; admin API on a Unix socket) |
 
 ## Summary
 Every gate returns the raw stderr of `caddy adapt` or the admin API to the caller. A fragment containing `import <path>` makes `caddy adapt` read that file on the gateway, and the parse error quotes its first token. `/proc/self/environ` is one NUL-separated token, so the error returns the whole environment of the adapt subprocess, which inherits every secret given to caddygee-server. This works at deploy time, without the fragment ever being stored or loaded.

@@ -158,7 +158,7 @@ The caller's service account must have `roles/run.invoker` on the caddygee Cloud
 | `LISTEN_ADDRESS` | `:8080` | Caddy bind address, passed to the fragment merger |
 | `ENVIRONMENT_NAME` | — | Apigee environment name (`preview`, `preprod`, `prod`); controls which `when` branches execute |
 | `TRUSTED_PROXIES` | GCP LB ranges | Space-separated CIDR ranges for `trusted_proxies` in the global options block |
-| `CADDY_ADMIN` | `localhost:2019` | Caddy admin API address for hot-reload |
+| `CADDY_ADMIN` | `unix//tmp/caddygee-admin.sock` | Caddy admin API address for hot-reload. Keep it on a Unix socket: on TCP loopback, anything that can make the gateway call localhost can rewrite the config |
 | `CADDYFILE_PATH` | `/etc/caddy/Caddyfile` | Path caddygee-server writes the merged Caddyfile to |
 | `DEBUG_SIGNING_KEY` | — | If set, enables HMAC-signed debug tokens; issue tokens via `POST /debug-token` on the deploy server |
 | `DEBUG_ALLOWED_EMAIL` | — | Optional: if set, only this OIDC email may call `/debug-token` and `/debug-token/revoke` |

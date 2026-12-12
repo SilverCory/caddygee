@@ -11,7 +11,7 @@
 //
 //	CONFIG_BUCKET       GCS bucket name holding fragment files (required)
 //	DEPLOY_PORT         HTTP port for the deploy endpoint (default: 9090)
-//	CADDY_ADMIN         Caddy admin API address (default: localhost:2019)
+//	CADDY_ADMIN         Caddy admin API address (default: unix//tmp/caddygee-admin.sock)
 //	CADDYFILE_PATH      Path to write the merged Caddyfile (default: /etc/caddy/Caddyfile)
 //	LISTEN_ADDRESS      Caddy listen address passed to the merger (default: :8080)
 //	TRUSTED_PROXIES     Space-separated CIDR ranges for trusted_proxies (default: GCP LB ranges)
@@ -33,6 +33,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/exec"
@@ -55,7 +56,7 @@ func main() {
 	bucket := os.Getenv("CONFIG_BUCKET")
 	audience := os.Getenv("CADDYGEE_AUDIENCE")
 	port := envOr("DEPLOY_PORT", "9090")
-	adminAddr := envOr("CADDY_ADMIN", "localhost:2019")
+	adminAddr := envOr("CADDY_ADMIN", defaultAdminAddr)
 	caddyfilePath := envOr("CADDYFILE_PATH", "/etc/caddy/Caddyfile")
 	listenAddr := envOr("LISTEN_ADDRESS", ":8080")
 	caddyBinPath := envOr("CADDY_BIN", "caddy")
@@ -74,7 +75,7 @@ func main() {
 		caddyfilePath:     caddyfilePath,
 		listenAddr:        listenAddr,
 		trustedProxies:    trustedProxies,
-		httpClient:        &http.Client{Timeout: 30 * time.Second},
+		httpClient:        adminHTTPClient(adminAddr),
 		caddyBin:          caddyBinPath,
 		debugAllowedEmail: os.Getenv("DEBUG_ALLOWED_EMAIL"),
 	}
@@ -93,6 +94,18 @@ func main() {
 	if os.Getenv("CADDYGEE_BYPASS_AUTH") == "1" {
 		log.Printf("WARNING: auth bypass enabled (CADDYGEE_BYPASS_AUTH=1) — testing only")
 		srv.verifyToken = bypassAuth
+	}
+
+	srv.upstreams = upstreamPolicy{reservedPorts: map[string]bool{port: true}}
+	if _, p, err := net.SplitHostPort(adminAddr); err == nil {
+		srv.upstreams.reservedPorts[p] = true
+	}
+	if os.Getenv("CADDYGEE_TEST_ALLOW_LOOPBACK_UPSTREAMS") == "1" {
+		if os.Getenv("K_SERVICE") != "" {
+			log.Fatal("CADDYGEE_TEST_ALLOW_LOOPBACK_UPSTREAMS is for tests and can't be set on Cloud Run")
+		}
+		log.Printf("WARNING: fragments may proxy to loopback (CADDYGEE_TEST_ALLOW_LOOPBACK_UPSTREAMS=1) — testing only")
+		srv.upstreams.allowLoopback = true
 	}
 
 	ctx := context.Background()
@@ -184,6 +197,9 @@ type deployServer struct {
 	loadedFingerprint string          // fingerprintOf the bucket when Caddy was last loaded; guarded by mu
 	loadedHash        string          // hashOf the Caddyfile Caddy is running; guarded by mu
 	allowedCallers    map[string]bool // CADDYGEE_ALLOWED_CALLERS; empty = any service account
+	policyMu          sync.Mutex
+	policyCache       map[string]error // checkFragment results by fragment hash; guarded by policyMu
+	upstreams         upstreamPolicy
 
 	// Debug token issuance.
 	debugSigningKey   []byte            // from DEBUG_SIGNING_KEY; nil = endpoint disabled
@@ -265,6 +281,19 @@ func (s *deployServer) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		fragment = &str
 	}
 
+	// --- Gate 0: the fragment policy ---
+	if fragment != nil {
+		if err := s.checkFragment(*fragment); err != nil {
+			log.Printf("gate0 policy rejected %s: %v", objName, err)
+			if isPolicyErr(err) {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+			} else {
+				http.Error(w, "fragment check failed", http.StatusInternalServerError)
+			}
+			return
+		}
+	}
+
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
@@ -274,7 +303,7 @@ func (s *deployServer) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	if fragment != nil {
 		if err := s.validateFragment(*fragment, s.listenAddr); err != nil {
 			log.Printf("gate1 validation failed for %s: %v", objName, err)
-			http.Error(w, fmt.Sprintf("fragment validation failed: %v", err), http.StatusBadRequest)
+			http.Error(w, "fragment validation failed; check it with caddygee-cli transpile and caddy validate", http.StatusBadRequest)
 			return
 		}
 	}
@@ -287,19 +316,19 @@ func (s *deployServer) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		log.Printf("gate2 merge failed for %s: %v", objName, err)
-		http.Error(w, fmt.Sprintf("merge validation failed: %v", err), http.StatusUnprocessableEntity)
+		http.Error(w, "merging fragments failed", http.StatusUnprocessableEntity)
 		return
 	}
 	if err := s.validateCaddyfile(merged); err != nil {
 		log.Printf("gate2 validation failed for %s: %v", objName, err)
-		http.Error(w, fmt.Sprintf("merged config validation failed: %v", err), http.StatusUnprocessableEntity)
+		http.Error(w, "fragment conflicts with the deployed config, for example a matcher name already in use", http.StatusUnprocessableEntity)
 		return
 	}
 
 	// --- Gate 3: hot-reload Caddy ---
 	if err := s.caddyLoad(merged); err != nil {
 		log.Printf("gate3 caddy reload failed for %s: %v", objName, err)
-		http.Error(w, fmt.Sprintf("caddy reload failed: %v", err), http.StatusServiceUnavailable)
+		http.Error(w, "caddy reload failed", http.StatusServiceUnavailable)
 		return
 	}
 
@@ -524,6 +553,7 @@ func (s *deployServer) buildMergedCaddyfile(ctx context.Context, objName string,
 	if err != nil {
 		return "", fmt.Errorf("reading GCS fragments: %w", err)
 	}
+	fragments = s.allowedFragments(fragments)
 	if newFragment == nil {
 		if _, ok := fragments[objName]; !ok {
 			return "", errFragmentNotFound
@@ -549,6 +579,7 @@ func (s *deployServer) buildAndWriteCaddyfile(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("reading GCS fragments: %w", err)
 	}
+	fragments = s.allowedFragments(fragments)
 	merged, err := mergeFragmentMap(fragments, s.mergeOptions())
 	if err != nil {
 		return err
@@ -601,7 +632,7 @@ func (s *deployServer) caddyLoad(caddyfile string) error {
 		return fmt.Errorf("caddy adapt: %w", err)
 	}
 
-	url := fmt.Sprintf("http://%s/load", s.adminAddr)
+	url := adminURL(s.adminAddr) + "/load"
 	req, err := http.NewRequest(http.MethodPost, url, bytes.NewReader(jsonBytes))
 	if err != nil {
 		return fmt.Errorf("building admin API request: %w", err)

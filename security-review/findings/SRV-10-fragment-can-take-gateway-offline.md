@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | tenant with deploy rights (any Google service account by default, see SRV-03) |
 | CWE | CWE-400 Uncontrolled Resource Consumption |
-| Status | Open |
+| Status | Fixed on security/fixes (fragment policy; admin API on a Unix socket) |
 
 ## Summary
 Fragments are pasted into the one shared site block, so site-level directives in a tenant's fragment apply to the whole listener. `bind 127.0.0.2` or `tls internal` passes all three gates and makes the public listener unusable for every tenant, and `handle_errors` replaces every tenant's error responses. Because `/deploy` is served by the same listener, the attacker's fragment cannot be removed through `/deploy` afterwards; every instance loads it through sync and cold start, so recovery needs an operator to delete the object from the bucket.

@@ -95,17 +95,33 @@ A `200 OK` response for a fragment means the fragment passed all three validatio
 
 | Gate | What it checks |
 |------|---------------|
+| 0 | The fragment policy (below): the fragment only uses what the transpiler emits |
 | 1 | Fragment is valid Caddyfile syntax in isolation |
 | 2 | Merged config (all stored fragments + this one) is valid |
 | 3 | Caddy accepts the merged config via its admin API (auto-rolls back on failure) |
 
-Only after all three pass is the fragment written to GCS.
+Only after every gate passes is the fragment written to GCS.
+
+### Fragment policy
+
+Every tenant's fragment is merged into the gateway's single site block, so the server only accepts fragments limited to the tenant's own routes. `caddygee-cli transpile --fragment` output passes as long as the proxy has a base path other than `/` and its targets are external addresses. Hand-written fragments must follow the same rules.
+
+| Rule | Why |
+|---|---|
+| Only named matchers (`@name { ... }`) and `route` blocks at the top level | Site-level directives such as `bind`, `tls`, `log` or `handle_errors` change the listener for every tenant |
+| Every top-level route matches a fixed path prefix, not `/`, `*`, `/deploy` or `/health` | A catch-all route would run for other tenants' requests and the gateway's own endpoints |
+| Handlers are limited to `rewrite`, `reverse_proxy`, `respond`, `error`, `header` and the apigeecompat policies | Handlers such as `file_server`, `templates` and `metrics` expose the gateway's files, environment or traffic |
+| No `import`, `{$VAR}`, `{env.*}` or `{file.*}` | They read the gateway's files and environment |
+| Upstreams, `service_callout` targets and `verify_jwt` JWKS URLs must be external: no loopback, link-local, private or unspecified addresses, `localhost`, `*.internal` names, Unix sockets, or placeholders in the address | These reach the admin API, the deploy server or the metadata server, which holds the gateway's credentials |
+| `js_callout` can't set `lib_dir` | It reads files from the gateway |
+
+Stored fragments are checked again on every instance at cold start and on each sync. One that fails is left out of the running config, and the server logs a warning naming it.
 
 ### Error responses
 
 | Status | Meaning |
 |--------|---------|
-| `400` | Invalid `X-Service-Name` header, empty body, or fragment syntax error |
+| `400` | Invalid `X-Service-Name` header, empty body, fragment syntax error, or the fragment policy rejected it (the reason is in the response) |
 | `401` | Missing or invalid OIDC token, or the caller isn't in `CADDYGEE_ALLOWED_CALLERS` |
 | `422` | Fragment is valid on its own but breaks the merged config |
 | `503` | Caddy rejected the reload (config was rolled back automatically) |

@@ -2,7 +2,8 @@
 set -e
 
 CADDYFILE_PATH="${CADDYFILE_PATH:-/etc/caddy/Caddyfile}"
-CADDY_ADMIN="${CADDY_ADMIN:-localhost:2019}"
+CADDY_ADMIN="${CADDY_ADMIN:-unix//tmp/caddygee-admin.sock}"
+export CADDY_ADMIN
 DEPLOY_PORT="${DEPLOY_PORT:-9090}"
 
 # caddygee-server handles cold-start GCS fetch, writes the Caddyfile,

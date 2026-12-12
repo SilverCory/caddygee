@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | tenant with deploy rights (then any internet client via the tenant's route) |
 | CWE | CWE-306 Missing Authentication for Critical Function |
-| Status | Duplicate of SRV-01 (kept for its reproduction) |
+| Status | Duplicate of SRV-01; fixed with it on security/fixes |
 
 ## Summary
 Caddy's admin API listens on `localhost:2019` with no authentication, in the same network namespace as the public listener. Fragments are arbitrary Caddyfile, so a tenant can deploy a route that `reverse_proxy`s to `localhost:2019`, then call `/load` from the internet and replace the whole gateway config: every tenant's routes, auth policies and the `/deploy` route.
