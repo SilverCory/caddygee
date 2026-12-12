@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | Holder of a key belonging to a developer an operator has deactivated |
 | CWE | CWE-613 Insufficient Session Expiration; CWE-863 Incorrect Authorization |
-| Status | Open |
+| Status | Fixed on release (verify_api_key rejects keys whose developer document in the app's project is not active) |
 
 ## Summary
 `DELETE /developers/<id>` only sets `developers/<id>.status` to `inactive`. `verify_api_key` reads `api_keys`, `apps` and `api_products`, but never the developer. Every key belonging to that developer's apps keeps working. In Apigee, deactivating a developer revokes access for all their apps.

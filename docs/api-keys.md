@@ -44,7 +44,7 @@ Products and apps also record the project that owns them: `--owner-project`, the
 
 Managed consumers and products that no file lists are reported, and removed only with `--prune`: the app, its key and its secret are deleted. `--prune` only removes the owner project's documents.
 
-The gateway caches keys, apps and products for 5 minutes, so a revoked or rotated key keeps working for up to 5 minutes.
+The gateway caches keys, apps, developers and products for 5 minutes, so a revoked or rotated key keeps working for up to 5 minutes. Apps `sync` creates have no developer document, so deactivating a developer doesn't affect them.
 
 ## Running it
 

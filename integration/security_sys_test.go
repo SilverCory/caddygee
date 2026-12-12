@@ -649,7 +649,6 @@ func TestSecurity_SYS03_DeployIsAuditable(t *testing.T) {
 // key through the server's admin API, deactivates the developer, and expects
 // the key to be rejected.
 func TestSecurity_XC01_InactiveDeveloperKeysRejected(t *testing.T) {
-	securitytest.Open(t, "XC-01")
 	gw, _ := sysStartGateway(t, true)
 	rec := &sysRecorder{}
 	sysMustDeploy(t, gw, "tenant-a", "xc", fmt.Sprintf("\troute /xc/* {\n\t\tflow_state\n\t\tverify_api_key {\n\t\t\tapi_key_ref request.header.x-api-key\n\t\t\tbase_path /xc\n\t\t}\n\t\treverse_proxy %s\n\t}\n", rec.upstream(t, "A")))
@@ -662,7 +661,7 @@ func TestSecurity_XC01_InactiveDeveloperKeysRejected(t *testing.T) {
 			rd = bytes.NewReader(b)
 		}
 		req, _ := http.NewRequest(method, "http://localhost:"+gw.deployPort+path, rd)
-		req.Header.Set("Authorization", "Bearer operator@example.com")
+		req.Header.Set("Authorization", "Bearer tenant-a")
 		resp, err := http.DefaultClient.Do(req)
 		if err != nil {
 			t.Fatalf("%s %s: %v", method, path, err)
