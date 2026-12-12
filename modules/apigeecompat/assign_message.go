@@ -115,30 +115,24 @@ func (a AssignMessage) applyToResponse(rec *responseRecorder, fs *FlowState) {
 	}
 }
 
-// apigeeVarPattern matches Apigee-style {varname} placeholders (e.g. {extracted.id}).
-// It avoids matching Caddy/Go template syntax by requiring the first char to be a letter.
-var apigeeVarPattern = regexp.MustCompile(`\{([a-zA-Z][^}]*)\}`)
+// placeholderPattern matches {flowvar.X} and bare Apigee-style {X}. The first
+// character must be a letter so Caddy/Go template syntax is left alone.
+var placeholderPattern = regexp.MustCompile(`\{(?:flowvar\.)?([a-zA-Z][^}]*)\}`)
 
-// resolveValue substitutes flow variable placeholders. Supports both
-// {flowvar.X} (explicit prefix) and bare Apigee-style {varname} patterns.
-// Safe when fs is nil.
+// resolveValue substitutes placeholders in a single pass. ReplaceAllStringFunc
+// never rescans its own output, so a substituted value (often client data) is
+// inserted literally and can't name another flow variable. Safe when fs is nil.
 func resolveValue(s string, fs *FlowState) string {
-	if fs == nil {
+	if fs == nil || !strings.Contains(s, "{") {
 		return s
 	}
-	if strings.Contains(s, "{flowvar.") {
-		s = resolveFlowVars(s, fs)
-	}
-	if strings.Contains(s, "{") {
-		s = apigeeVarPattern.ReplaceAllStringFunc(s, func(match string) string {
-			key := apigeeVarPattern.FindStringSubmatch(match)[1]
-			if val := fs.GetString(key); val != "" {
-				return val
-			}
-			return match
-		})
-	}
-	return s
+	return placeholderPattern.ReplaceAllStringFunc(s, func(match string) string {
+		key := placeholderPattern.FindStringSubmatch(match)[1]
+		if val := fs.GetString(key); val != "" {
+			return val
+		}
+		return match
+	})
 }
 
 // responseRecorder buffers a response so the assign_message module can mutate it.

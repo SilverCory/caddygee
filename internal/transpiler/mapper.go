@@ -219,12 +219,18 @@ func endpointBasePath(raw string) (string, error) {
 }
 
 // mapProxyEndpointRoutes translates one ProxyEndpoint into a single route
-// matched on its base path. Inside it, in order: PreFlow steps, the first
-// matching flow, then the PostFlow fallback. Caddy sorts top-level routes by
-// matcher, so separate PreFlow and flow routes would run in the wrong order,
-// and an unmatched PreFlow route would apply to every proxy on the gateway.
+// matched on its base path. Inside it, in order: PreFlow request steps, then
+// the first matching flow, or the PostFlow fallback when no flow matches.
+// Caddy sorts top-level routes by matcher, so separate PreFlow and flow routes
+// would run in the wrong order, and an unmatched PreFlow route would apply to
+// every proxy on the gateway. Each flow route carries the rest of Apigee's
+// request order itself (see targetHandlers), since a flow-matched request
+// never reaches the fallback.
 func mapProxyEndpointRoutes(ep apigee.ProxyEndpoint, mc *mapCtx) ([]*Route, error) {
-	targets := resolveTargetForEndpoint(ep, mc.bundle)
+	targets, err := resolveTargetForEndpoint(ep, mc.bundle)
+	if err != nil {
+		return nil, err
+	}
 	for _, t := range targets {
 		if err := validUpstreamURL(t.URL); err != nil {
 			return nil, fmt.Errorf("target URL: %w", err)
@@ -251,16 +257,26 @@ func mapProxyEndpointRoutes(ep apigee.ProxyEndpoint, mc *mapCtx) ([]*Route, erro
 	}
 
 	endpoint.Handlers = append(endpoint.Handlers, mc.steps(ep.PreFlow.Request.Steps, "request")...)
+	preResp := mc.steps(ep.PreFlow.Response.Steps, "response")
+	postReq := mc.steps(ep.PostFlow.Request.Steps, "request")
+	postResp := mc.steps(ep.PostFlow.Response.Steps, "response")
 
 	var flows []*Route
 	names := mc.matcherNames
 	names[endpoint.MatcherName] = true
 	for i, flow := range ep.Flows {
-		route, err := mapFlow(flow, mc, targets, base)
+		route, err := mapFlow(flow, mc, base)
 		if err != nil {
 			return nil, fmt.Errorf("flow %q: %w", flow.Name, err)
 		}
 		route.MatcherName = uniqueMatcherName(flow.Name, matcherPrefix, i, names)
+		route.Handlers = append(route.Handlers, postReq...)
+		resp := concatHandlers(preResp, mc.steps(flow.Response.Steps, "response"), postResp)
+		th, err := mc.targetHandlers(targets, resp)
+		if err != nil {
+			return nil, err
+		}
+		route.Handlers = append(route.Handlers, th...)
 		if base != "" {
 			// Apigee passes only the path suffix to the backend.
 			route.Handlers = append([]Handler{RewriteHandler{StripPathPrefix: base}}, route.Handlers...)
@@ -271,15 +287,22 @@ func mapProxyEndpointRoutes(ep apigee.ProxyEndpoint, mc *mapCtx) ([]*Route, erro
 	// Requests no flow handles run the PostFlow steps and go to the target.
 	// Apigee sends them to the target even without a PostFlow, but adding that
 	// would expose paths the flows don't route today, so it only happens when
-	// there is a PostFlow or no flow at all.
+	// there is a PostFlow request step or no flow at all.
 	fallback := &Route{}
 	if base != "" {
 		fallback.Handlers = append(fallback.Handlers, RewriteHandler{StripPathPrefix: base})
 	}
-	fallback.Handlers = append(fallback.Handlers, mc.steps(ep.PostFlow.Request.Steps, "request")...)
-	appendTargetHandlers(fallback, targets)
-	if len(ep.PostFlow.Request.Steps) > 0 || (len(ep.Flows) == 0 && hasTerminal(fallback.Handlers)) {
+	fallback.Handlers = append(fallback.Handlers, postReq...)
+	th, err := mc.targetHandlers(targets, concatHandlers(preResp, postResp))
+	if err != nil {
+		return nil, err
+	}
+	fallback.Handlers = append(fallback.Handlers, th...)
+	switch {
+	case len(ep.PostFlow.Request.Steps) > 0 || (len(ep.Flows) == 0 && hasTerminal(fallback.Handlers)):
 		flows = append(flows, fallback)
+	case len(ep.Flows) == 0 && len(ep.PreFlow.Response.Steps)+len(ep.PostFlow.Response.Steps) > 0:
+		return nil, errors.New("PreFlow/PostFlow response steps can't run: the endpoint has no flow and no target")
 	}
 
 	if len(flows) > 0 {
@@ -294,6 +317,124 @@ func mapProxyEndpointRoutes(ep apigee.ProxyEndpoint, mc *mapCtx) ([]*Route, erro
 	routes := []*Route{endpoint}
 	setVerifyAPIKeyBasePath(routes, ep.HTTPProxyConnection.BasePath)
 	return routes, nil
+}
+
+func concatHandlers(lists ...[]Handler) []Handler {
+	var out []Handler
+	for _, l := range lists {
+		out = append(out, l...)
+	}
+	return out
+}
+
+// targetHandlers returns what runs after the ProxyEndpoint request steps, in
+// Apigee's order: for the target the RouteRules select, its PreFlow request
+// steps, its first matching flow's request steps, its PostFlow request steps,
+// then the response steps and the upstream. proxyResp are the ProxyEndpoint
+// response steps in the order Apigee runs them.
+//
+// Response steps are wrappers that act once the handlers after them return,
+// so the last to run in Apigee must come first in the chain: they are placed
+// in reverse, after every request step and just before the upstream, so a
+// request-phase fault skips them as it does in Apigee.
+func (mc *mapCtx) targetHandlers(targets []conditionalTarget, proxyResp []Handler) ([]Handler, error) {
+	if len(targets) == 0 {
+		return reverseHandlers(proxyResp), nil
+	}
+	var out []Handler
+	for _, t := range targets {
+		te := t.Endpoint
+		preResp := mc.steps(te.PreFlow.Response.Steps, "response")
+		postReq := mc.steps(te.PostFlow.Request.Steps, "request")
+		postResp := mc.steps(te.PostFlow.Response.Steps, "response")
+		tail := func(flowResp []Handler) []Handler {
+			hs := append([]Handler(nil), postReq...)
+			hs = append(hs, reverseHandlers(concatHandlers(preResp, flowResp, postResp, proxyResp))...)
+			return append(hs, upstreamHandlers(t)...)
+		}
+
+		chain := mc.steps(te.PreFlow.Request.Steps, "request")
+		matchesAll := false
+		for _, f := range te.Flows {
+			cond, err := targetFlowCondition(f)
+			if err != nil {
+				return nil, fmt.Errorf("target endpoint %q flow %q: %w", te.Name, f.Name, err)
+			}
+			hs := append(mc.steps(f.Request.Steps, "request"), tail(mc.steps(f.Response.Steps, "response"))...)
+			if cond == "" {
+				chain = append(chain, hs...)
+				matchesAll = true
+				break
+			}
+			// Each branch ends at the upstream, so only the first matching
+			// flow runs, as in Apigee.
+			chain = append(chain, ConditionalHandler{Condition: cond, Inner: groupHandlers(hs)})
+		}
+		if !matchesAll {
+			chain = append(chain, tail(nil)...)
+		}
+
+		switch {
+		case t.Condition == "":
+			out = append(out, chain...)
+		case onlyUpstream(chain):
+			for _, h := range chain {
+				out = append(out, ConditionalHandler{Condition: normaliseCondition(t.Condition), Inner: h})
+			}
+		default:
+			out = append(out, ConditionalHandler{Condition: normaliseCondition(t.Condition), Inner: groupHandlers(chain)})
+		}
+	}
+	return out, nil
+}
+
+// targetFlowCondition checks a TargetEndpoint flow's condition parses. The
+// when handler evaluates it at runtime, after the steps before it have run,
+// as Apigee does.
+func targetFlowCondition(f apigee.Flow) (string, error) {
+	if strings.TrimSpace(f.Condition) == "" {
+		return "", nil
+	}
+	cond := normaliseCondition(f.Condition)
+	if _, err := condition.Parse(cond); err != nil {
+		return "", fmt.Errorf("condition %q can't be parsed: %v", cond, err)
+	}
+	return cond, nil
+}
+
+func upstreamHandlers(t conditionalTarget) []Handler {
+	if t.Audience != "" {
+		return []Handler{GoogleAuthHandler{Audience: t.Audience}, ReverseProxyHandler{Upstream: t.URL}}
+	}
+	return []Handler{ReverseProxyHandler{Upstream: t.URL}}
+}
+
+func onlyUpstream(hs []Handler) bool {
+	for _, h := range hs {
+		switch h.(type) {
+		case GoogleAuthHandler, ReverseProxyHandler:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// groupHandlers makes hs one handler, so a when condition covers all of them
+// and is evaluated once.
+func groupHandlers(hs []Handler) Handler {
+	if len(hs) == 1 {
+		return hs[0]
+	}
+	return SubrouteHandler{Routes: []*Route{{Handlers: hs}}}
+}
+
+func reverseHandlers(hs []Handler) []Handler {
+	out := make([]Handler, len(hs))
+	for i, h := range hs {
+		out[len(hs)-1-i] = h
+	}
+	return out
 }
 
 // uniqueMatcherName names a flow's matcher. A name with no letters or digits
@@ -349,58 +490,28 @@ func hasTerminal(hs []Handler) bool {
 			if hasTerminal([]Handler{v.Inner}) {
 				return true
 			}
+		case SubrouteHandler:
+			for _, r := range v.Routes {
+				if hasTerminal(r.Handlers) {
+					return true
+				}
+			}
 		}
 	}
 	return false
 }
 
-// conditionalTarget holds one RouteRule's upstream URL, optional Google auth
-// audience, and the raw Apigee condition that selects it.
-// An empty Condition means "always" (unconditional default).
+// conditionalTarget holds one RouteRule's TargetEndpoint, upstream URL,
+// optional Google auth audience, and the raw Apigee condition that selects
+// it. An empty Condition means "always" (unconditional default).
 type conditionalTarget struct {
 	Condition string
 	URL       string
 	Audience  string
+	Endpoint  apigee.TargetEndpoint
 }
 
-// appendTargetHandlers appends target handlers for all conditional targets.
-// Each conditional target is wrapped in a when handler so that
-// the correct upstream is chosen at runtime based on environment.name etc.
-// An unconditional target is emitted as a bare reverse_proxy (last resort).
-func appendTargetHandlers(route *Route, targets []conditionalTarget) {
-	for _, t := range targets {
-		if t.URL == "" {
-			continue
-		}
-		var inner Handler
-		if t.Audience != "" {
-			// Two handlers needed; wrap both in a ConditionalHandler group via
-			// a synthetic inner chain. Since ConditionalHandler wraps a single
-			// Handler, we use GoogleAuthHandler first then ReverseProxyHandler
-			// as separate conditional entries sharing the same condition.
-			if t.Condition != "" {
-				route.Handlers = append(route.Handlers,
-					ConditionalHandler{Condition: normaliseCondition(t.Condition), Inner: GoogleAuthHandler{Audience: t.Audience}},
-					ConditionalHandler{Condition: normaliseCondition(t.Condition), Inner: ReverseProxyHandler{Upstream: t.URL}},
-				)
-			} else {
-				route.Handlers = append(route.Handlers,
-					GoogleAuthHandler{Audience: t.Audience},
-					ReverseProxyHandler{Upstream: t.URL},
-				)
-			}
-			continue
-		}
-		if t.Condition != "" {
-			inner = ConditionalHandler{Condition: normaliseCondition(t.Condition), Inner: ReverseProxyHandler{Upstream: t.URL}}
-		} else {
-			inner = ReverseProxyHandler{Upstream: t.URL}
-		}
-		route.Handlers = append(route.Handlers, inner)
-	}
-}
-
-func mapFlow(flow apigee.Flow, mc *mapCtx, targets []conditionalTarget, base string) (*Route, error) {
+func mapFlow(flow apigee.Flow, mc *mapCtx, base string) (*Route, error) {
 	route := &Route{}
 
 	// A flow's condition decides which flow's policies run, so anything less
@@ -419,14 +530,6 @@ func mapFlow(flow apigee.Flow, mc *mapCtx, targets []conditionalTarget, base str
 	}
 
 	route.Handlers = append(route.Handlers, mc.steps(flow.Request.Steps, "request")...)
-
-	// Response-phase steps wrap the ResponseWriter before the upstream call,
-	// so they must be placed BEFORE reverse_proxy in the handler chain.
-	route.Handlers = append(route.Handlers, mc.steps(flow.Response.Steps, "response")...)
-
-	// Terminal: google auth (if needed) + reverse proxy, one per conditional target.
-	appendTargetHandlers(route, targets)
-
 	return route, nil
 }
 
@@ -463,9 +566,17 @@ func normaliseCondition(s string) string {
 var errUnsupportedType = errors.New("policy type not supported by the gateway")
 
 func mapPolicyToHandler(pol apigee.Policy, bundle *apigee.Bundle, phase string) (Handler, error) {
+	// Only assign_message can act on the response. Any other module in a
+	// response flow would run on the request, before the upstream.
+	if phase == "response" && pol.Type != "AssignMessage" && isSupportedType(pol.Type) {
+		return nil, fmt.Errorf("in a response flow: the gateway can only run AssignMessage policies on the response, not %s", pol.Type)
+	}
 	switch pol.Type {
 	case "AssignMessage":
 		cfg := buildAssignMessageConfig(pol)
+		if to := strings.ToLower(strings.TrimSpace(pol.AssignMessage.AssignTo.Type)); to != "" && phase != "" && to != phase {
+			return nil, fmt.Errorf("AssignTo type=%q in a %s flow: the gateway can only modify the message of the phase the step runs in", to, phase)
+		}
 		if phase != "" {
 			cfg.Phase = phase
 		}
@@ -901,11 +1012,13 @@ func resolveResourceURL(resourceURL, bundleDir string) (string, error) {
 }
 
 // resolveTargetForEndpoint returns all RouteRule targets as conditionalTargets.
-// Each entry carries the raw Apigee condition and the upstream URL/audience.
-// RouteRules with no TargetEndpoint (e.g. NoRoute for CORS) are skipped.
-// If there are no RouteRules, the first available TargetEndpoint is returned
-// as an unconditional target.
-func resolveTargetForEndpoint(ep apigee.ProxyEndpoint, bundle *apigee.Bundle) []conditionalTarget {
+// Each entry carries the raw Apigee condition, the TargetEndpoint and its
+// upstream URL/audience. RouteRules with no TargetEndpoint (e.g. NoRoute for
+// CORS) are skipped. A RouteRule naming a TargetEndpoint the bundle lacks, or
+// one with no URL, is an error: skipping it would send its requests to the
+// next rule's target. If there are no RouteRules, the first available
+// TargetEndpoint is returned as an unconditional target.
+func resolveTargetForEndpoint(ep apigee.ProxyEndpoint, bundle *apigee.Bundle) ([]conditionalTarget, error) {
 	// Build name → TargetEndpoint lookup.
 	byName := make(map[string]apigee.TargetEndpoint, len(bundle.TargetEndpoints))
 	for _, te := range bundle.TargetEndpoints {
@@ -913,7 +1026,7 @@ func resolveTargetForEndpoint(ep apigee.ProxyEndpoint, bundle *apigee.Bundle) []
 	}
 
 	pickTarget := func(cond string, te apigee.TargetEndpoint) conditionalTarget {
-		t := conditionalTarget{Condition: cond, URL: te.HTTPTargetConnection.URL}
+		t := conditionalTarget{Condition: cond, URL: te.HTTPTargetConnection.URL, Endpoint: te}
 		if te.HTTPTargetConnection.Authentication != nil &&
 			te.HTTPTargetConnection.Authentication.GoogleIDToken != nil {
 			t.Audience = te.HTTPTargetConnection.Authentication.GoogleIDToken.Audience
@@ -924,25 +1037,29 @@ func resolveTargetForEndpoint(ep apigee.ProxyEndpoint, bundle *apigee.Bundle) []
 	if len(ep.RouteRules) == 0 {
 		for _, te := range bundle.TargetEndpoints {
 			if te.HTTPTargetConnection.URL != "" {
-				return []conditionalTarget{pickTarget("", te)}
+				return []conditionalTarget{pickTarget("", te)}, nil
 			}
 		}
-		return nil
+		return nil, nil
 	}
 
 	var targets []conditionalTarget
 	for _, rr := range ep.RouteRules {
-		if rr.TargetEndpoint == "" {
+		name := strings.TrimSpace(rr.TargetEndpoint)
+		if name == "" {
 			// NoRoute rule (e.g. CORS preflight) — skip, no upstream.
 			continue
 		}
-		te, ok := byName[rr.TargetEndpoint]
-		if !ok || te.HTTPTargetConnection.URL == "" {
-			continue
+		te, ok := byName[name]
+		if !ok {
+			return nil, fmt.Errorf("route rule %q names target endpoint %q, which the bundle doesn't have", rr.Name, name)
+		}
+		if te.HTTPTargetConnection.URL == "" {
+			return nil, fmt.Errorf("target endpoint %q has no HTTPTargetConnection URL; the gateway can't route to it", name)
 		}
 		targets = append(targets, pickTarget(rr.Condition, te))
 	}
-	return targets
+	return targets, nil
 }
 
 // sanitizeName converts a flow/policy name to a snake_case Caddy matcher

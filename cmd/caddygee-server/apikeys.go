@@ -15,6 +15,7 @@ import (
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
 
+	"caddygee/internal/basepath"
 	"caddygee/modules/apigeecompat"
 )
 
@@ -416,6 +417,7 @@ type productDoc struct {
 	QuotaTimeUnit string    `firestore:"quota_timeunit" json:"quota_timeunit"`
 	BasePaths     []string  `firestore:"base_paths" json:"base_paths"`
 	Project       string    `firestore:"project" json:"project"`
+	ProjectWide   bool      `firestore:"project_wide" json:"project_wide"`
 	CreatedBy     string    `firestore:"created_by" json:"created_by"`
 	CreatedAt     time.Time `firestore:"created_at" json:"created_at"`
 }
@@ -443,6 +445,7 @@ func (s *deployServer) handleProducts(w http.ResponseWriter, r *http.Request) {
 		QuotaTimeUnit string   `json:"quota_timeunit"`
 		BasePaths     []string `json:"base_paths"`
 		Project       string   `json:"project"`
+		ProjectWide   bool     `json:"project_wide"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON body", http.StatusBadRequest)
@@ -450,6 +453,10 @@ func (s *deployServer) handleProducts(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.Name == "" {
 		http.Error(w, "name is required", http.StatusBadRequest)
+		return
+	}
+	if err := basepath.CheckProduct(req.BasePaths, req.ProjectWide); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 
@@ -471,6 +478,7 @@ func (s *deployServer) handleProducts(w http.ResponseWriter, r *http.Request) {
 		QuotaTimeUnit: req.QuotaTimeUnit,
 		BasePaths:     req.BasePaths,
 		Project:       project,
+		ProjectWide:   req.ProjectWide,
 		CreatedBy:     email,
 		CreatedAt:     time.Now().UTC(),
 	}
@@ -491,6 +499,7 @@ func (s *deployServer) handleProducts(w http.ResponseWriter, r *http.Request) {
 		"quota_interval": req.QuotaInterval,
 		"quota_timeunit": req.QuotaTimeUnit,
 		"base_paths":     req.BasePaths,
+		"project_wide":   req.ProjectWide,
 	})
 }
 
@@ -539,6 +548,7 @@ func (s *deployServer) handleProduct(w http.ResponseWriter, r *http.Request) {
 			"quota_interval": doc.QuotaInterval,
 			"quota_timeunit": doc.QuotaTimeUnit,
 			"base_paths":     doc.BasePaths,
+			"project_wide":   doc.ProjectWide,
 			"created_by":     doc.CreatedBy,
 			"created_at":     doc.CreatedAt,
 		})
@@ -550,6 +560,7 @@ func (s *deployServer) handleProduct(w http.ResponseWriter, r *http.Request) {
 			QuotaInterval *int64   `json:"quota_interval"`
 			QuotaTimeUnit *string  `json:"quota_timeunit"`
 			BasePaths     []string `json:"base_paths"`
+			ProjectWide   *bool    `json:"project_wide"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 			http.Error(w, "invalid JSON body", http.StatusBadRequest)
@@ -568,14 +579,47 @@ func (s *deployServer) handleProduct(w http.ResponseWriter, r *http.Request) {
 		if req.QuotaTimeUnit != nil {
 			updates = append(updates, firestore.Update{Path: "quota_timeunit", Value: *req.QuotaTimeUnit})
 		}
-		if req.BasePaths != nil {
-			updates = append(updates, firestore.Update{Path: "base_paths", Value: req.BasePaths})
+		var preconds []firestore.Precondition
+		if req.BasePaths != nil || req.ProjectWide != nil {
+			// Check the product as it will be, and only write if nobody
+			// changed it since it was read.
+			snap, err := s.fsClient.Collection("api_products").Doc(productID).Get(ctx)
+			if err != nil {
+				if status.Code(err) == codes.NotFound {
+					http.Error(w, "not found", http.StatusNotFound)
+					return
+				}
+				http.Error(w, "lookup failed", http.StatusInternalServerError)
+				return
+			}
+			var cur productDoc
+			if err := snap.DataTo(&cur); err != nil {
+				http.Error(w, "internal error", http.StatusInternalServerError)
+				return
+			}
+			if req.BasePaths != nil {
+				cur.BasePaths = req.BasePaths
+				updates = append(updates, firestore.Update{Path: "base_paths", Value: req.BasePaths})
+			}
+			if req.ProjectWide != nil {
+				cur.ProjectWide = *req.ProjectWide
+				updates = append(updates, firestore.Update{Path: "project_wide", Value: *req.ProjectWide})
+			}
+			if err := basepath.CheckProduct(cur.BasePaths, cur.ProjectWide); err != nil {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+				return
+			}
+			preconds = append(preconds, firestore.LastUpdateTime(snap.UpdateTime))
 		}
 		if len(updates) == 0 {
 			http.Error(w, "no fields to update", http.StatusBadRequest)
 			return
 		}
-		if _, err := s.fsClient.Collection("api_products").Doc(productID).Update(ctx, updates); err != nil {
+		if _, err := s.fsClient.Collection("api_products").Doc(productID).Update(ctx, updates, preconds...); err != nil {
+			if status.Code(err) == codes.FailedPrecondition {
+				http.Error(w, "the product changed while it was being updated; retry", http.StatusConflict)
+				return
+			}
 			if status.Code(err) == codes.NotFound {
 				http.Error(w, "not found", http.StatusNotFound)
 				return

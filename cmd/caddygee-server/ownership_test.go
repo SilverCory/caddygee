@@ -207,3 +207,16 @@ func TestDeployRejectsUnparseableWhen(t *testing.T) {
 		t.Errorf("control: a valid when: %d %s", rec.Code, rec.Body)
 	}
 }
+
+// A tenant can't make verify_google_idtoken forward callers' gateway-audience
+// tokens to its upstream (AUTH-11).
+func TestDeployRejectsForwardToken(t *testing.T) {
+	h := newSrvHarness(t)
+	frag := "route /orders/* {\n\tverify_google_idtoken {\n\t\taudience https://gateway.example.com\n\t\tallowed_emails a@example.com\n\t\tpolicy_name Check\n\t\tforward_token\n\t}\n\trespond ok\n}"
+	if rec := h.deploy("tenant-a", "orders", frag); rec.Code != http.StatusBadRequest {
+		t.Errorf("forward_token deployed: %d %s; want 400", rec.Code, rec.Body)
+	}
+	if rec := h.deploy("tenant-a", "orders", strings.Replace(frag, "\t\tforward_token\n", "", 1)); rec.Code != http.StatusOK {
+		t.Errorf("control without forward_token: %d %s", rec.Code, rec.Body)
+	}
+}

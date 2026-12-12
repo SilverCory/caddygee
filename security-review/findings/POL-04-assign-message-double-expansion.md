@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | unauthenticated internet client (where a proxy copies client data with `{flowvar.X}`) |
 | CWE | CWE-1336 Improper Neutralization of Special Elements Used in a Template Engine |
-| Status | Open |
+| Status | Fixed on release (assign_message substitutes placeholders in one pass; substituted values are never re-expanded) |
 
 ## Summary
 `resolveValue` first substitutes `{flowvar.X}`, then runs a second pass that substitutes bare `{name}` on the result. If a `{flowvar.X}` value came from the client (extracted header, path or query), the client can put `{some.secret.var}` in it and the second pass replaces it with that variable's value. In a response-phase assign_message, that value is returned to the client.

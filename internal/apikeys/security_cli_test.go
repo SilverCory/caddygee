@@ -142,7 +142,6 @@ func TestSecurity_CLI04_FailedRotationLeavesNoUntrackedKey(t *testing.T) {
 }
 
 func TestSecurity_CLI05_RootBasePathRefused(t *testing.T) {
-	securitytest.Open(t, "CLI-05")
 	for name, bp := range map[string]string{"missing": "", "root": "<BasePath>/</BasePath>"} {
 		dir := t.TempDir()
 		writeProxy(t, dir, "orders", map[string]string{"consumers.yaml": "consumers:\n  web-app:\n    readers: [user:a@example.com]\n"})

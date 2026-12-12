@@ -12,6 +12,8 @@ import (
 
 	"cloud.google.com/go/firestore"
 	"google.golang.org/api/iterator"
+
+	"caddygee/internal/basepath"
 )
 
 // runMigrate implements `caddygee-server migrate [--mapping FILE] [--apply]`.
@@ -22,7 +24,12 @@ import (
 // it changes it. The mapping file has one entry per line:
 //
 //	product <product-id> <project>
+//	project-wide <product-id>
 //	kvm <map-name> <project>
+//
+// A product must list real proxy base paths, since an empty or / base path
+// covers nothing; `project-wide` marks one to cover every route of its
+// project instead.
 //
 // An app gets the project of its products when they all belong to one. A KVM
 // map is copied to kvm/<project>__<map-name>; the original is left in place.
@@ -31,7 +38,7 @@ import (
 func runMigrate(ctx context.Context, args []string, out io.Writer) int {
 	fl := flag.NewFlagSet("migrate", flag.ContinueOnError)
 	fl.SetOutput(out)
-	mappingPath := fl.String("mapping", "", "file of `product <id> <project>` and `kvm <map> <project>` lines")
+	mappingPath := fl.String("mapping", "", "file of `product <id> <project>`, `project-wide <id>` and `kvm <map> <project>` lines")
 	apply := fl.Bool("apply", false, "write the changes; without it nothing is changed")
 	if err := fl.Parse(args); err != nil {
 		return 2
@@ -64,12 +71,13 @@ func runMigrate(ctx context.Context, args []string, out io.Writer) int {
 }
 
 type migrationMapping struct {
-	products map[string]string // product ID → project
-	kvms     map[string]string // map name → project
+	products    map[string]string // product ID → project
+	projectWide map[string]bool   // product IDs to mark project_wide
+	kvms        map[string]string // map name → project
 }
 
 func readMigrationMapping(path string) (migrationMapping, error) {
-	m := migrationMapping{products: map[string]string{}, kvms: map[string]string{}}
+	m := migrationMapping{products: map[string]string{}, projectWide: map[string]bool{}, kvms: map[string]string{}}
 	if path == "" {
 		return m, nil
 	}
@@ -85,8 +93,12 @@ func readMigrationMapping(path string) (migrationMapping, error) {
 			continue
 		}
 		fields := strings.Fields(line)
+		if len(fields) == 2 && fields[0] == "project-wide" {
+			m.projectWide[fields[1]] = true
+			continue
+		}
 		if len(fields) != 3 || !projectIDRE.MatchString(fields[2]) {
-			return m, fmt.Errorf("%s:%d: want `product <id> <project>` or `kvm <map> <project>`", path, n)
+			return m, fmt.Errorf("%s:%d: want `product <id> <project>`, `project-wide <id>` or `kvm <map> <project>`", path, n)
 		}
 		switch fields[0] {
 		case "product":
@@ -117,19 +129,10 @@ func (m *migration) run(ctx context.Context) error {
 
 	productProject := map[string]string{}
 	if err := m.each(ctx, "api_products", func(doc *firestore.DocumentSnapshot) error {
-		if p, _ := doc.Data()["project"].(string); p != "" {
-			productProject[doc.Ref.ID] = p
-			return nil
+		if err := m.productProject(ctx, doc, verb, productProject); err != nil {
+			return err
 		}
-		p, ok := m.mapping.products[doc.Ref.ID]
-		if !ok {
-			m.pending++
-			fmt.Fprintf(m.out, "NEEDS PROJECT  product %s\n", doc.Ref.ID)
-			return nil
-		}
-		productProject[doc.Ref.ID] = p
-		fmt.Fprintf(m.out, "%-14s product %s project=%s\n", strings.ToUpper(verb), doc.Ref.ID, p)
-		return m.update(ctx, doc.Ref, p)
+		return m.productBasePaths(ctx, doc, verb)
 	}); err != nil {
 		return err
 	}
@@ -178,6 +181,53 @@ func (m *migration) run(ctx context.Context) error {
 	})
 }
 
+func (m *migration) productProject(ctx context.Context, doc *firestore.DocumentSnapshot, verb string, productProject map[string]string) error {
+	if p, _ := doc.Data()["project"].(string); p != "" {
+		productProject[doc.Ref.ID] = p
+		return nil
+	}
+	p, ok := m.mapping.products[doc.Ref.ID]
+	if !ok {
+		m.pending++
+		fmt.Fprintf(m.out, "NEEDS PROJECT  product %s\n", doc.Ref.ID)
+		return nil
+	}
+	productProject[doc.Ref.ID] = p
+	fmt.Fprintf(m.out, "%-14s product %s project=%s\n", strings.ToUpper(verb), doc.Ref.ID, p)
+	return m.update(ctx, doc.Ref, p)
+}
+
+// productBasePaths reports a product whose base paths cover nothing: empty,
+// or with an empty or / entry, which once covered every proxy. A
+// `project-wide` mapping line sets project_wide on it instead.
+func (m *migration) productBasePaths(ctx context.Context, doc *firestore.DocumentSnapshot, verb string) error {
+	data := doc.Data()
+	if wide, _ := data["project_wide"].(bool); wide {
+		return nil
+	}
+	var paths []string
+	raw, _ := data["base_paths"].([]any)
+	for _, p := range raw {
+		s, _ := p.(string)
+		paths = append(paths, s)
+	}
+	err := basepath.CheckProduct(paths, false)
+	if err == nil {
+		return nil
+	}
+	if !m.mapping.projectWide[doc.Ref.ID] {
+		m.pending++
+		fmt.Fprintf(m.out, "NEEDS BASE PATH  product %s: base_paths %q: %v. Set the proxies' base paths, or add `project-wide %s` to the mapping\n", doc.Ref.ID, paths, err, doc.Ref.ID)
+		return nil
+	}
+	fmt.Fprintf(m.out, "%-14s product %s project_wide=true\n", strings.ToUpper(verb), doc.Ref.ID)
+	if !m.apply {
+		return nil
+	}
+	_, err = doc.Ref.Update(ctx, []firestore.Update{{Path: "project_wide", Value: true}})
+	return err
+}
+
 func (m *migration) each(ctx context.Context, collection string, fn func(*firestore.DocumentSnapshot) error) error {
 	docs, err := m.fs.Collection(collection).Documents(ctx).GetAll()
 	if err != nil && err != iterator.Done {
@@ -202,7 +252,7 @@ func (m *migration) update(ctx context.Context, ref *firestore.DocumentRef, proj
 
 func (m *migration) result() int {
 	if m.pending > 0 {
-		fmt.Fprintf(m.out, "\n%d item(s) still need a project. Add them to the mapping file; until then their keys and maps won't work.\n", m.pending)
+		fmt.Fprintf(m.out, "\n%d item(s) still need a project or base path. Fix them or add them to the mapping file; until then their keys and maps won't work.\n", m.pending)
 		return 1
 	}
 	fmt.Fprintln(m.out, "\nNothing left to migrate.")

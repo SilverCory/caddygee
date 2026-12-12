@@ -397,6 +397,12 @@ func checkHandler(name string, h map[string]any, up upstreamPolicy) error {
 		if h["lib_dir"] != nil {
 			return policyErr("js_callout: lib_dir is not allowed")
 		}
+	case "verify_google_idtoken":
+		// The caller's token has the gateway's audience, so forwarding it would
+		// let the tenant's upstream replay it elsewhere on the gateway (AUTH-11).
+		if h["forward_token"] == true {
+			return policyErr("verify_google_idtoken: forward_token is not allowed")
+		}
 	}
 	return nil
 }

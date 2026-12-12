@@ -41,14 +41,25 @@ The parser reads the root XML to locate endpoints and policies, then cross-refer
 
 1. For each `ProxyEndpoint`, `mapProxyEndpointRoutes` produces one `Route` matched on the endpoint's base path (`path <base> <base>/*`). Its handlers, in order:
    - A `FlowStateHandler`
-   - The PreFlow request steps
-   - A `SubrouteHandler` holding the named flows, then a fallback route with the PostFlow steps and the target. The first nested route that matches runs. The fallback is added only when there is a PostFlow or no named flow, so requests no flow matches don't reach the upstream
-2. `mapFlow` produces each nested flow `Route` with:
-   - A `CaddyMatcher` translated from the flow's `<Condition>` (via `internal/condition/`)
-   - A `uri strip_prefix` of the base path, added by `mapProxyEndpointRoutes`
-   - Request-phase handlers from `flow.Request.Steps`
-   - Response-phase handlers (from `flow.Response.Steps`) placed **before** the terminal handlers
-   - Target handlers (google_auth + reverse_proxy) as the terminal handlers
+   - The ProxyEndpoint PreFlow request steps
+   - A `SubrouteHandler` holding the named flows, then a fallback route for requests no flow matches. The first nested route that matches runs. The fallback is added only when there is a PostFlow request step or no named flow, so requests no flow matches don't reach the upstream
+   - `respond 404`, so a request no nested route handles never reaches another proxy's route
+2. `mapFlow` produces each nested flow `Route`, and `targetHandlers` completes it and the fallback. Each nested route runs the rest of Apigee's order itself, because a flow-matched request never reaches the fallback:
+
+| Order | Handlers | Source |
+|---|---|---|
+| 1 | `uri strip_prefix <base>` | Added by `mapProxyEndpointRoutes` |
+| 2 | Flow request steps | Matching ProxyEndpoint flow (none in the fallback) |
+| 3 | PostFlow request steps | ProxyEndpoint PostFlow |
+| 4 | Target PreFlow request steps | TargetEndpoint the RouteRule selects |
+| 5 | First matching target flow's request steps | TargetEndpoint flows. Each flow is a `when <condition> { route { ... } }` that runs the rest of the chain, so only the first match runs |
+| 6 | Target PostFlow request steps | TargetEndpoint PostFlow |
+| 7 | Response steps, reversed | All response steps (see below) |
+| 8 | `google_auth`, `reverse_proxy` | TargetEndpoint connection |
+
+With conditional RouteRules, steps 4 to 8 for each target are wrapped in one `when <route rule condition> { route { ... } }`, so the condition is evaluated once and a target's steps only run for its own requests. A target with no steps keeps the shorter form of one `when` per handler.
+
+**Response steps:** Apigee runs them as target PreFlow, target flow, target PostFlow, proxy PreFlow, proxy flow, proxy PostFlow. A response-phase `assign_message` wraps the `ResponseWriter` and acts after the handlers behind it return, so the last to run must come first in the chain. They're placed in reverse, after every request step and just before the upstream, so a request-phase fault skips them as in Apigee.
 
 **Why one route per endpoint:** Caddy sorts top-level routes by their matchers, putting unmatched routes last. A separate PreFlow route would run after the flow route had already proxied the request, so its policies would never run; it would also apply to every proxy on the gateway. Nested routes keep their written order and stay inside the endpoint's base path. Nested routes must not start with `flow_state`, which would reset the flow variables the PreFlow set. The endpoint's `flow_state` carries the base path, so `proxy.pathsuffix` excludes it in the PreFlow as well as inside flows, where `uri strip_prefix` has already removed it from the URL.
 
@@ -143,6 +154,12 @@ These fail the transpile: `environment.name` (a matcher can't read flow variable
 | Two policy files with the same `name` | Parse error | None |
 | `Javascript` whose resource can't be read | Error | None |
 | Flow condition not translatable exactly | Error showing the condition | None |
+| Target flow condition that doesn't parse | Error naming the target endpoint and flow | None |
+| Non-`AssignMessage` step in a response flow (the gateway can only change the response with `assign_message`) | Error naming the policy | None |
+| `AssignMessage` whose `AssignTo type` differs from the phase it runs in | Error naming the policy | None |
+| Response step whose condition reads `response.*`, `message.*` or `error.*` (`when` evaluates it before the upstream is called) | Error naming the policy | None |
+| PreFlow/PostFlow response steps on an endpoint with no flow and no target | Error | None |
+| RouteRule naming a TargetEndpoint the bundle lacks, or one with no `URL` | Error | None |
 | Base path outside `/[A-Za-z0-9._~-]` segments | Error | None |
 | Target URL not `http(s)://host[:port]` | Error | None |
 | Policy name outside Apigee's `[A-Za-z0-9._$% -]` | Error | None |

@@ -114,6 +114,7 @@ Every tenant's fragment is merged into the gateway's single site block, so the s
 | No `import`, `{$VAR}`, `{env.*}` or `{file.*}` | They read the gateway's files and environment |
 | Upstreams, `service_callout` targets and `verify_jwt` JWKS URLs must be external: no loopback, link-local, private or unspecified addresses, `localhost`, `*.internal` names, Unix sockets, or placeholders in the address | These reach the admin API, the deploy server or the metadata server, which holds the gateway's credentials |
 | `js_callout` can't set `lib_dir` | It reads files from the gateway |
+| `verify_google_idtoken` can't set `forward_token` | The caller's token has the gateway's audience, so the upstream could replay it against `/deploy` or other proxies |
 
 Stored fragments are checked again on every instance at cold start and on each sync. One that fails is left out of the running config, and the server logs a warning naming it.
 

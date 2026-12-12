@@ -19,6 +19,7 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"caddygee/internal/apigee"
+	"caddygee/internal/basepath"
 )
 
 // DefaultFileName is the consumers file read from each proxy folder when no
@@ -172,8 +173,11 @@ func basePaths(bundleDir string) ([]string, error) {
 	var paths []string
 	for _, ep := range bundle.ProxyEndpoints {
 		bp := strings.TrimSpace(ep.HTTPProxyConnection.BasePath)
-		if bp == "" {
-			bp = "/"
+		if err := basepath.Check(bp); err != nil {
+			if errors.Is(err, basepath.ErrRoot) {
+				return nil, fmt.Errorf("proxy endpoint %q has no base path or /; the gateway doesn't route a proxy at / and a product for it would cover nothing. Give it a base path such as /orders", ep.Name)
+			}
+			return nil, fmt.Errorf("proxy endpoint %q: %w", ep.Name, err)
 		}
 		paths = append(paths, bp)
 	}

@@ -33,8 +33,8 @@ func init() {
 //  3. Lookup apps/{app_id} → status, product_ids, developer_id
 //  4. Lookup developers/{developer_id}: an existing developer of the app's
 //     project must be active
-//  5. Find first api_products/{product_id} whose base_paths cover BasePath, or
-//     the request path when BasePath is unset (see productCovers)
+//  5. Find first api_products/{product_id} of the route's project whose
+//     base_paths include BasePath, or that is project_wide (see productCovers)
 //  6. Write flow variables and call next handler
 //
 // Without Firestore configured the module is fail-closed by default (503).
@@ -109,6 +109,9 @@ type productDoc struct {
 	BasePaths     []string `firestore:"base_paths"`
 	// Project owns the product. It only grants access on that project's routes.
 	Project string `firestore:"project"`
+	// ProjectWide grants access on every route of Project, whatever its base
+	// paths. It is the only way to cover more than the listed proxies.
+	ProjectWide bool `firestore:"project_wide"`
 }
 
 // CaddyModule returns the Caddy module metadata.
@@ -409,6 +412,10 @@ func (v *VerifyAPIKey) findProductFor(ctx context.Context, project string, produ
 		if prod == nil || (project != "" && prod.Project != project) {
 			continue
 		}
+		// A project-wide product needs a known route owner to be bound to.
+		if prod.ProjectWide && project != "" && prod.Project == project {
+			return prod, id, nil
+		}
 		if productCovers(prod.BasePaths, path) {
 			return prod, id, nil
 		}
@@ -416,16 +423,19 @@ func (v *VerifyAPIKey) findProductFor(ctx context.Context, project string, produ
 	return nil, "", nil
 }
 
-// productCovers reports whether path is at or under one of basePaths, on a
-// segment boundary, so /orders doesn't cover /ordersx. Empty basePaths covers
-// every path.
+// productCovers reports whether path, the base path of the proxy whose
+// verify_api_key runs, is one of basePaths. Only an exact match counts, so a
+// product for /orders doesn't cover a separate proxy at /orders/admin. Empty
+// basePaths and root ("/") entries cover nothing: a product that should cover
+// every route of its project sets project_wide instead.
 func productCovers(basePaths []string, path string) bool {
-	if len(basePaths) == 0 {
-		return true
+	path = strings.TrimSuffix(path, "/")
+	if strings.Trim(path, "/") == "" {
+		return false
 	}
 	for _, bp := range basePaths {
 		bp = strings.TrimSuffix(bp, "/")
-		if bp == "" || path == bp || strings.HasPrefix(path, bp+"/") {
+		if strings.Trim(bp, "/") != "" && path == bp {
 			return true
 		}
 	}

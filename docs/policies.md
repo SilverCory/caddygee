@@ -1,4 +1,3 @@
-| `base_path <path>` | The proxy's base path, which products must cover (default: the request path when the policy runs) |
 # caddygee Policy Reference
 
 All supported Apigee policy types and their Caddy directive equivalents.
@@ -64,11 +63,11 @@ On a deployed gateway, every route belongs to the project that deployed it. cadd
 { "email": "jane@example.com", "status": "active", "project": "my-project" }
 ```
 
-**`api_products/{product_id}`** — the proxy's `base_path` must be at or under one of `base_paths` (empty matches any path; see [`verify_api_key`](#verify_api_key)):
+**`api_products/{product_id}`** — the proxy's `base_path` must be one of `base_paths`, or `project_wide` must be `true` (see [`verify_api_key`](#verify_api_key)):
 ```json
 {
     "name":           "my-product",
-    "base_paths":     ["/"],
+    "base_paths":     ["/orders"],
     "project":        "my-project",
     "quota_limit":    200,
     "quota_interval": 1,
@@ -155,6 +154,8 @@ The transpiler emits this as the first handler of every proxy endpoint route, wi
 Evaluates an Apigee condition expression at request time. Invokes the inner handler
 only when the condition is true; otherwise falls through to the next handler.
 
+The block holds one handler directive, or one `route { ... }` block whose handlers run in written order. The transpiler uses a `route` block for a TargetEndpoint flow or a conditional RouteRule with steps, so the condition is evaluated once for the whole group.
+
 The condition is parsed once when the config loads. A condition the evaluator can't fully parse makes the config fail to load, so a deploy containing it is rejected. That covers unknown operators, unbalanced parentheses, leftover tokens, unterminated strings, invalid regular expressions and unsupported `request.*` variables. Treating it as false instead would silently skip the step it guards, such as a key check.
 
 | Operator | Aliases | Meaning |
@@ -205,8 +206,11 @@ The condition is the arguments to `when`. The transpiler writes it as one quoted
 **Apigee equivalent:** `AssignMessage` policy
 **Tests:** `assign_message_test.go`
 
-Manipulates request or response headers and body. Header values support
-`{flowvar.X}` substitution against the current flow state.
+Manipulates request or response headers and body. Header and body values
+support `{flowvar.X}` and bare `{X}` substitution against the current flow
+state. Substitution is a single pass: a substituted value is inserted literally
+and never expanded again, so client data copied into a flow variable can't name
+another variable.
 
 ```caddyfile
 assign_message {
@@ -566,12 +570,17 @@ On success, writes flow variables for downstream policies such as `quota`:
 On failure, returns `401` with an Apigee-style fault: `oauth.v2.MissingAPIKey`
 when no key is sent, `oauth.v2.InvalidAPIKey` otherwise.
 
-A product covers a request when the policy's `base_path` is at or under one of
-the product's `base_paths`, on a segment boundary: `/orders` covers `/orders`
-and `/orders/v2` but not `/ordersx`. The transpiler sets `base_path` to the
-proxy's `BasePath`. The request path isn't used, because a rewrite could move
-it under another product's base path and let that product's keys in. Without
-`base_path`, the path at the point the policy runs is checked instead.
+A product of the route's project covers a request when:
+
+| Product | Covers |
+|---|---|
+| `base_paths` lists the policy's `base_path` exactly (one trailing `/` ignored) | That proxy only. `/orders` doesn't cover a separate proxy at `/orders/v2` or `/ordersx` |
+| `project_wide: true` | Every route of the product's `project` |
+| Empty `base_paths`, or an entry of `""` or `/` | Nothing |
+
+The transpiler sets `base_path` to the proxy's `BasePath`. The request path
+isn't used, because a rewrite could move it under another product's base path
+and let that product's keys in. Without `base_path`, every key is rejected.
 
 ```caddyfile
 verify_api_key {
@@ -585,6 +594,7 @@ verify_api_key {
 |---|---|
 | `api_key_ref <string>` | Apigee variable reference for where the key is read from |
 | `policy_name <string>` | Namespaces flow variables set on success (default: `VerifyAPIKey`) |
+| `base_path <path>` | The proxy's base path, which a product's `base_paths` must list. Without it every key is rejected |
 | `collection <string>` | Firestore collection for the key index (default: `api_keys`). Not allowed in tenant fragments |
 | `passthrough` | Allow requests through when Firestore is not configured (default: fail-closed 503) |
 

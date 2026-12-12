@@ -27,7 +27,7 @@ consumers:
 | `rotation` | No | `1` | Raising it mints a new key and revokes the old one at once |
 | `enabled` | No | `true` | `false` revokes the key. Setting it back to `true` restores the same key |
 
-An empty file is valid: the product is created with no consumers. The product's `base_paths` come from the bundle's proxy endpoints, so a key only works on its own proxy.
+An empty file is valid: the product is created with no consumers. The product's `base_paths` come from the bundle's proxy endpoints, so a key only works on its own proxy. A proxy endpoint with no base path or `/` fails `validate` and `sync`: the gateway doesn't route a proxy at `/`, and a product for it would cover nothing.
 
 ## What `sync` writes
 

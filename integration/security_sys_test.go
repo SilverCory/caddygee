@@ -330,7 +330,7 @@ var sysClientAttacks = []sysClientAttack{
 	{name: "B key on A", firestore: true, raw: sysWithKey("POST", "/orders/create", "B")},
 	{name: "A key on B", firestore: true, raw: sysWithKey("POST", "/payments/charge", "A")},
 	{name: "C key on A", firestore: true, raw: sysWithKey("POST", "/orders/create", "C")},
-	{name: "A key on nested C", firestore: true, raw: sysWithKey("GET", "/orders/admin/users", "A"), open: "CLI-05"},
+	{name: "A key on nested C", firestore: true, raw: sysWithKey("GET", "/orders/admin/users", "A")},
 	{name: "A key traversing into B", firestore: true, raw: sysWithKey("POST", "/orders/..%2fpayments/charge", "A"), status: 400},
 	{name: "A key traversing into B with upper-case %2F", firestore: true, raw: sysWithKey("POST", "/orders/..%2Fpayments/charge", "A"), status: 400},
 	{name: "A key traversing into B with encoded backslash", firestore: true, raw: sysWithKey("POST", "/orders/..%5cpayments/charge", "A"), status: 400},

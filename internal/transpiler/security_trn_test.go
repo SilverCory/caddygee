@@ -21,7 +21,6 @@ import (
 	_ "github.com/caddyserver/caddy/v2/modules/standard"
 
 	"caddygee/internal/apigee"
-	"caddygee/internal/securitytest"
 	"caddygee/internal/transpiler"
 	_ "caddygee/modules/apigeecompat"
 )
@@ -728,7 +727,6 @@ func TestSecurity_TRN05_JSONKeepsNegatedMethodsWithExcludedPaths(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestSecurity_TRN07_PostFlowRunsOnFlowMatchedRequests(t *testing.T) {
-	securitytest.Open(t, "TRN-07")
 	be := newTRNBackend(t, "orders")
 	url, ok := trnServeBundle(t, trnBundle{
 		Base:     "/orders",
@@ -746,7 +744,6 @@ func TestSecurity_TRN07_PostFlowRunsOnFlowMatchedRequests(t *testing.T) {
 }
 
 func TestSecurity_TRN07_StepsOutsideProxyRequestFlowsNotDropped(t *testing.T) {
-	securitytest.Open(t, "TRN-07")
 	key := `<VerifyAPIKey name="Key"><APIKey ref="request.header.x-api-key"/></VerifyAPIKey>`
 	strip := `<AssignMessage name="Strip"><AssignTo type="response"/><Remove><Headers><Header name="X-Internal-Secret"/></Headers></Remove></AssignMessage>`
 	cases := map[string]trnBundle{
@@ -774,7 +771,6 @@ func TestSecurity_TRN07_StepsOutsideProxyRequestFlowsNotDropped(t *testing.T) {
 }
 
 func TestSecurity_TRN07_AssignToResponseKeepsResponsePhase(t *testing.T) {
-	securitytest.Open(t, "TRN-07")
 	frag, err := trnFragment(t, trnWriteBundle(t, trnBundle{
 		Base:     "/orders",
 		Flows:    `<Flow name="get"><Condition>request.verb = "GET"</Condition><Request><Step><Name>Strip</Name></Step></Request></Flow>`,

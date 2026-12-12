@@ -123,6 +123,15 @@ func parseConditionalCaddyfile(h httpcaddyfile.Helper) (caddyhttp.MiddlewareHand
 			innerArgs := h.RemainingArgs()
 			// Build a minimal JSON object for known inner handlers.
 			switch innerDirective {
+			case "route":
+				if len(innerArgs) > 0 {
+					return nil, h.Errf("when: an inner route takes no matcher")
+				}
+				inner, err := parseInnerRoute(h)
+				if err != nil {
+					return nil, err
+				}
+				c.Inner = inner
 			case "reverse_proxy":
 				if len(innerArgs) == 0 {
 					return nil, h.ArgErr()
@@ -435,6 +444,30 @@ func parseInnerAuthHandler(h httpcaddyfile.Helper, directive string) (json.RawMe
 		return nil, err
 	}
 	return caddyconfig.JSONModuleObject(handler, "handler", directive, nil), nil
+}
+
+// parseInnerRoute parses the route block at the cursor into a subroute whose
+// handlers keep their written order. The block is wrapped in a synthetic
+// segment so Caddy's own route directive parses it; ParseSegmentAsSubroute
+// alone would sort the handlers by directive order and reject ours.
+func parseInnerRoute(h httpcaddyfile.Helper) (json.RawMessage, error) {
+	seg := h.NextSegment()
+	if len(seg) < 2 {
+		return nil, h.Errf("when: inner route needs a block")
+	}
+	first, last := seg[0], seg[len(seg)-1]
+	open := caddyfile.Token{File: first.File, Line: first.Line - 1, Text: "when_route"}
+	brace := open
+	brace.Text = "{"
+	end := caddyfile.Token{File: last.File, Line: last.Line + 1, Text: "}"}
+	tokens := append([]caddyfile.Token{open, brace}, seg...)
+	tokens = append(tokens, end)
+	sr, err := httpcaddyfile.ParseSegmentAsSubroute(h.WithDispenser(caddyfile.NewDispenser(tokens)))
+	if err != nil {
+		return nil, err
+	}
+	var warnings []caddyconfig.Warning
+	return caddyconfig.JSONModuleObject(sr, "handler", "subroute", &warnings), nil
 }
 
 // jsonString returns s as a JSON string literal.
