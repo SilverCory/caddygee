@@ -30,7 +30,9 @@ The body is `{"fault":{"faultstring":"API key enforcement unavailable",...}}` fo
 
 ## `/deploy` returns 401 Unauthorized
 
-**Cause:** The OIDC token is missing, expired, or has the wrong audience.
+**Cause:** The OIDC token is missing, expired, or has the wrong audience, or the calling service account isn't in `CADDYGEE_ALLOWED_CALLERS`. With that variable unset or empty, every caller gets 401, and caddygee-server logs `CADDYGEE_ALLOWED_CALLERS is not set` at startup.
+
+**Check the allowlist:** The server log line `deploy auth failed: caller "<email>" not in CADDYGEE_ALLOWED_CALLERS` names the caller. Add that email to `CADDYGEE_ALLOWED_CALLERS` on the Cloud Run service.
 
 **Check the audience:** The token must be minted for exactly the value of `CADDYGEE_AUDIENCE` on the running service (no trailing slash):
 ```bash
@@ -90,6 +92,14 @@ Caddy failed to provision the merged config. The full error in `jsonPayload.msg`
 **Cause:** caddygee-server couldn't read the bucket on cold start (logs say `cold-start merge failed`), so Caddy started on its fallback config. An empty bucket doesn't cause this; it starts with no routes but still serves `/deploy`.
 
 **Fix:** The sync loop retries every `CONFIG_SYNC_INTERVAL` and loads the bucket once it's readable. If it keeps failing (`config sync failed` in the logs), check that the caddygee service account has `roles/storage.objectAdmin` on the config bucket.
+
+---
+
+## Requests return 400 with an empty body
+
+**Cause:** The request path contains an encoded slash, backslash or dot (`%2f`, `%5c`, `%2e`), a backslash, a control character, `.` or `..` segments, or `//`. The gateway rejects these before any route runs; see [Request paths the gateway rejects](infrastructure.md#request-paths-the-gateway-rejects).
+
+**Fix:** Have the client send the normalised path. Put values that need `/` or `.` encoded in the query string, where they are allowed.
 
 ---
 

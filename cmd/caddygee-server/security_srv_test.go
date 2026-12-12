@@ -704,7 +704,7 @@ func srvOwnedRoutes(loaded []byte) map[string]bool {
 	owned := map[string]bool{}
 	for _, s := range cfg.Apps.HTTP.Servers {
 		for _, r := range s.Routes {
-			if srvIsGatewayNotFound(r) {
+			if srvIsGatewayNotFound(r) || srvIsGatewayPathGuard(r) {
 				owned[canonicalRoute(r)] = true
 			}
 			for _, p := range srvPaths(r.(map[string]any)["match"]) {
@@ -865,8 +865,8 @@ func FuzzSecurity_SRV01_AcceptedFragmentStaysInTenantRoutes(f *testing.F) {
 		f.Fatalf("baseline deploy: %d %s", rec.Code, rec.Body)
 	}
 	owned := srvOwnedRoutes(h.admin.last())
-	if len(owned) != 3 {
-		f.Fatalf("expected the /health, /deploy and not-found routes in the baseline config, found %d", len(owned))
+	if len(owned) != 4 {
+		f.Fatalf("expected the path guard, /health, /deploy and not-found routes in the baseline config, found %d", len(owned))
 	}
 	f.Fuzz(func(t *testing.T, frag string) {
 		before := len(h.admin.loads)
@@ -886,6 +886,17 @@ func FuzzSecurity_SRV01_AcceptedFragmentStaysInTenantRoutes(f *testing.F) {
 
 // srvIsGatewayNotFound reports whether r is the server-generated route that
 // answers 404 for paths no tenant owns. Tenant routes always have a matcher.
+// srvIsGatewayPathGuard matches the server-level reject_ambiguous_path route. Fragments
+// can't use that handler, so only the gateway emits it.
+func srvIsGatewayPathGuard(r any) bool {
+	route, _ := r.(map[string]any)
+	if route["match"] != nil {
+		return false
+	}
+	b, _ := json.Marshal(route["handle"])
+	return string(b) == `[{"handler":"reject_ambiguous_path"}]`
+}
+
 func srvIsGatewayNotFound(r any) bool {
 	route, _ := r.(map[string]any)
 	if route["match"] != nil {

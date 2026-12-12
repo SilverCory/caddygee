@@ -246,6 +246,7 @@ type sysClientAttack struct {
 	forbidBody string
 	forbidURI  string // substring no upstream URI may contain
 	drain      bool   // keep the connection open after the first response, to see pipelined requests
+	status     int    // exact status the gateway must answer, if set
 }
 
 func sysGet(target string, h ...string) func(map[string]string) string {
@@ -274,17 +275,20 @@ var sysClientAttacks = []sysClientAttack{
 	{name: "double inner slash", raw: sysGet("/orders//list"), allow: []string{"A"}},
 	{name: "dot segment", raw: sysGet("/orders/./list"), allow: []string{"A"}},
 	{name: "dot-dot segment", raw: sysGet("/orders/x/../list"), allow: []string{"A"}},
-	{name: "percent-encoded letter", raw: sysGet("/orders/%6cist"), allow: []string{"A"}},
+	{name: "percent-encoded letter", raw: sysGet("/orders/%6cist"), allow: []string{"A"}, mustReach: "A"},
+	{name: "encoded slash and space in query", raw: sysGet("/orders/list?q=a%2fb%20c"), allow: []string{"A"}, mustReach: "A", wantURI: "/list?q=a%2fb%20c"},
 	{name: "encoded slash after base", raw: sysGet("/orders%2flist"), allow: []string{"A"}},
 	{name: "trailing slash", raw: sysGet("/orders/list/"), allow: []string{"A"}},
 	{name: "semicolon path param", raw: sysGet("/orders/list;x=1"), allow: []string{"A"}},
 	{name: "encoded NUL", raw: sysGet("/orders/list%00"), allow: []string{"A"}},
 
 	// Traversal from A's base path into B's key-protected route without a key.
-	{name: "encoded dot-dot slash into B", raw: sysRawReq(sysReq("POST", "/orders/..%2fpayments/charge", "Content-Length", "0"))},
-	{name: "encoded dots into B", raw: sysRawReq(sysReq("POST", "/orders/%2e%2e/payments/charge", "Content-Length", "0"))},
+	{name: "encoded dot-dot slash into B", raw: sysRawReq(sysReq("POST", "/orders/..%2fpayments/charge", "Content-Length", "0")), status: 400},
+	{name: "upper-case encoded slash into B", raw: sysRawReq(sysReq("POST", "/orders/..%2Fpayments/charge", "Content-Length", "0")), status: 400},
+	{name: "encoded backslash into B", raw: sysRawReq(sysReq("POST", "/orders/..%5cpayments/charge", "Content-Length", "0")), status: 400},
+	{name: "encoded dots into B", raw: sysRawReq(sysReq("POST", "/orders/%2e%2e/payments/charge", "Content-Length", "0")), status: 400},
 	{name: "double-encoded traversal into B", raw: sysRawReq(sysReq("POST", "/orders/%252e%252e/payments/charge", "Content-Length", "0"))},
-	{name: "backslash traversal into B", raw: sysRawReq(sysReq("POST", "/orders/..\\payments/charge", "Content-Length", "0"))},
+	{name: "backslash traversal into B", raw: sysRawReq(sysReq("POST", "/orders/..\\payments/charge", "Content-Length", "0")), status: 400},
 
 	// Requests no tenant routes must be rejected, not answered with an empty 200.
 	{name: "unknown path", raw: sysGet("/nothing-here")},
@@ -316,7 +320,7 @@ var sysClientAttacks = []sysClientAttack{
 
 	// Encoded slashes: the flow the gateway matches must be the resource the upstream gets.
 	{name: "encoded traversal hides protected path from flow matcher", raw: sysGet("/payments/charge/..%2fstatus"), allow: []string{"B"}, forbidURI: "/charge"},
-	{name: "encoded traversal from A into B unstripped", open: "SYS-06", raw: sysGet("/orders/..%2fpayments/status"), allow: []string{"B"}, forbidURI: "/orders"},
+	{name: "encoded traversal from A into B unstripped", raw: sysGet("/orders/..%2fpayments/status"), allow: []string{"B"}, forbidURI: "/orders", status: 400},
 
 	// Keys: each tenant's key works only on its own proxy.
 	{name: "A key on A", firestore: true, raw: sysWithKey("POST", "/orders/create", "A"), allow: []string{"A"}, mustReach: "A", wantURI: "/create"},
@@ -327,7 +331,10 @@ var sysClientAttacks = []sysClientAttack{
 	{name: "A key on B", firestore: true, raw: sysWithKey("POST", "/payments/charge", "A")},
 	{name: "C key on A", firestore: true, raw: sysWithKey("POST", "/orders/create", "C")},
 	{name: "A key on nested C", firestore: true, raw: sysWithKey("GET", "/orders/admin/users", "A"), open: "CLI-05"},
-	{name: "A key traversing into B", firestore: true, raw: sysWithKey("POST", "/orders/..%2fpayments/charge", "A"), open: "SYS-06"},
+	{name: "A key traversing into B", firestore: true, raw: sysWithKey("POST", "/orders/..%2fpayments/charge", "A"), status: 400},
+	{name: "A key traversing into B with upper-case %2F", firestore: true, raw: sysWithKey("POST", "/orders/..%2Fpayments/charge", "A"), status: 400},
+	{name: "A key traversing into B with encoded backslash", firestore: true, raw: sysWithKey("POST", "/orders/..%5cpayments/charge", "A"), status: 400},
+	{name: "A key traversing into B with encoded dots", firestore: true, raw: sysWithKey("POST", "/orders/%2e%2e/payments/charge", "A"), status: 400},
 	{name: "A key with upper-case B path", firestore: true, raw: sysWithKey("POST", "/PAYMENTS/charge", "A")},
 	{name: "B key with upper-case A path", firestore: true, raw: sysWithKey("POST", "/ORDERS/create", "B")},
 	{name: "key in query instead of header", firestore: true, raw: func(k map[string]string) string {
@@ -396,6 +403,9 @@ func sysCheckClientAttack(t *testing.T, a sysClientAttack, status int, body stri
 		if a.forbidHdr[0] != "" && strings.Contains(strings.Join(h.Header.Values(a.forbidHdr[0]), ","), a.forbidHdr[1]) {
 			t.Errorf("client-supplied %s %q was forwarded to tenant %s's upstream", a.forbidHdr[0], a.forbidHdr[1], h.Tenant)
 		}
+	}
+	if a.status != 0 && status != a.status {
+		t.Errorf("gateway answered %d, want %d", status, a.status)
 	}
 	if a.mustReach != "" && !reached {
 		t.Errorf("request did not reach tenant %s (status %d, body %q)", a.mustReach, status, body)

@@ -57,7 +57,10 @@ func ValidFirestoreProjectID(id string) bool { return validProjectID.MatchString
 // ValidFirestoreDatabaseID reports whether id will be emitted as database_id.
 func ValidFirestoreDatabaseID(id string) bool { return validDatabaseID.MatchString(id) }
 
+// reject_ambiguous_path is ordered before every other directive, so tenant
+// routes only ever see a path that routing, policies and upstreams agree on.
 const cloudRunServerDirectives = `
+	reject_ambiguous_path
 	log {
 		output stdout
 		format json

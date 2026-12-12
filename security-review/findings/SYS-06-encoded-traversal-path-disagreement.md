@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope (key bypass); #10 only for routes whose `verify_api_key` has no `base_path` (see AUTH-02), and for the unstripped upstream path |
 | Attacker | holder of any valid API key for any proxy on the gateway; unauthenticated internet client for the path disagreement |
 | CWE | CWE-22 Improper Limitation of a Pathname; CWE-863 Incorrect Authorization |
-| Status | Open |
+| Status | Fixed on release (the gateway answers 400 to encoded slashes, backslashes, dots and dot or empty segments before any route runs) |
 
 ## Summary
 Caddy's `path` matcher decodes the request path and resolves dot segments before matching, so `/orders/..%2fpayments/charge` matches tenant B's `/payments/charge` route. Inside that route, `verify_api_key` checks products against `r.URL.Path`, which Go has decoded but not cleaned: `/orders/../payments/charge`. A key whose product covers `/orders` (tenant A's) passes, because that string starts with `/orders`. B's `uri strip_prefix /payments` doesn't match the raw path either, so B's upstream gets `/orders/..%2fpayments/charge` unstripped. This is a variant of K-2 that needs no rewrite in the route: the client supplies the confusing path itself.
