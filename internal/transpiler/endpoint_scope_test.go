@@ -39,11 +39,15 @@ func endpointRoute(t *testing.T, b *apigee.Bundle) (*transpiler.Route, []*transp
 		t.Fatalf("got %d top-level routes, want 1 per proxy endpoint", len(routes))
 	}
 	r := routes[0]
-	last, ok := r.Handlers[len(r.Handlers)-1].(transpiler.SubrouteHandler)
-	if !ok {
-		t.Fatalf("last handler is %T, want the nested flow routes", r.Handlers[len(r.Handlers)-1])
+	n := len(r.Handlers)
+	if end, ok := r.Handlers[n-1].(transpiler.StaticResponseHandler); !ok || end.StatusCode != 404 {
+		t.Fatalf("last handler is %#v, want a 404 so unhandled requests don't leave the proxy", r.Handlers[n-1])
 	}
-	return r, last.Routes
+	flows, ok := r.Handlers[n-2].(transpiler.SubrouteHandler)
+	if !ok {
+		t.Fatalf("handler before the 404 is %T, want the nested flow routes", r.Handlers[n-2])
+	}
+	return r, flows.Routes
 }
 
 func TestEndpointRoute_ScopesPreFlowBeforeFlows(t *testing.T) {
@@ -133,7 +137,7 @@ func TestEmitJSON_EndpointRoute(t *testing.T) {
 		_ = json.Unmarshal(h, &v)
 		handlers = append(handlers, v.Handler)
 	}
-	if got := strings.Join(handlers, ","); got != "flow_state,verify_api_key,subroute" {
-		t.Errorf("handlers = %s, want flow_state,verify_api_key,subroute", got)
+	if got := strings.Join(handlers, ","); got != "flow_state,verify_api_key,subroute,static_response" {
+		t.Errorf("handlers = %s, want flow_state,verify_api_key,subroute,static_response", got)
 	}
 }

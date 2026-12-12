@@ -105,7 +105,6 @@ func TestSecurity_SRV01_FragmentCannotExposeGatewayInternals(t *testing.T) {
 
 // SRV-02: a tenant must not be able to serve another tenant's path.
 func TestSecurity_SRV02_TenantCannotTakeOverAnotherTenantsPath(t *testing.T) {
-	securitytest.Open(t, "SRV-02")
 	gw := startGatewayWithOpts(t, "test", []string{"CONFIG_SYNC_INTERVAL=0"})
 	if code, body := srvDeploy(t, gw, "tenant-victim", "orders", "route /orders/* {\n\trespond \"victim\" 200\n}"); code != 200 {
 		t.Fatalf("victim deploy: %d %s", code, body)
@@ -119,7 +118,6 @@ func TestSecurity_SRV02_TenantCannotTakeOverAnotherTenantsPath(t *testing.T) {
 // SRV-02: a tenant must not be able to divert /deploy and capture the ID
 // tokens other tenants send to it.
 func TestSecurity_SRV02_FragmentCannotDivertDeploy(t *testing.T) {
-	securitytest.Open(t, "SRV-02")
 	gw := startGatewayWithOpts(t, "test", []string{"CONFIG_SYNC_INTERVAL=0"})
 
 	var collected atomic.Value

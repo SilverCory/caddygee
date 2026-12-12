@@ -75,8 +75,9 @@ func (s *deployServer) syncOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	fragments = s.allowedFragments(fragments)
-	merged, err := mergeFragmentMap(fragments, s.mergeOptions())
+	plan := s.planFragments(storedFragments(attrs, fragments))
+	plan.logRejected(log.Printf)
+	merged, err := mergeFragmentMap(plan.servedFragments(), s.mergeOptions())
 	if err != nil {
 		return err
 	}

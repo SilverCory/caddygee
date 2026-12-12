@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | tenant with deploy rights |
 | CWE | CWE-668 Exposure of Resource to Wrong Sphere |
-| Status | Open |
+| Status | Fixed on security/fixes (path ownership; each fragment wrapped in its own handle block) |
 
 ## Summary
 All tenants' fragments share one Caddy site block, and nothing ties a tenant to the paths it may route. A tenant can serve another tenant's base path, or use a directive that runs before `handle` (such as `rewrite`) to divert `/deploy` itself. Diverting `/deploy` captures other tenants' `Authorization: Bearer` ID tokens, which are valid for the gateway's audience and can be replayed to deploy or delete as the victim's project.

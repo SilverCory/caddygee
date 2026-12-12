@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log"
 	"net"
 	"net/url"
 	"os/exec"
@@ -90,6 +89,9 @@ func checkFragmentSource(fragment string) error {
 				return policyErr("line %d: only named matchers and route blocks are allowed at the top level, found %q", tok.Line, text)
 			}
 		}
+		if lineStart && strings.HasPrefix(strings.ToLower(text), "@"+ownerMatcherPrefix) {
+			return policyErr("line %d: matcher names starting with %s are reserved", tok.Line, ownerMatcherPrefix)
+		}
 		switch text {
 		case "{":
 			depth++
@@ -122,42 +124,48 @@ func adaptJSON(caddyBin, content string) ([]byte, error) {
 // checkFragmentConfig checks the fragment adapted inside an otherwise empty
 // site block (fragmentJSON) against the same site block with no fragment
 // (baselineJSON). Only the server's routes may differ.
-func checkFragmentConfig(fragmentJSON, baselineJSON []byte, up upstreamPolicy) error {
+func checkFragmentConfig(fragmentJSON, baselineJSON []byte, up upstreamPolicy) ([]pathClaim, error) {
 	var frag, base map[string]any
 	if err := json.Unmarshal(fragmentJSON, &frag); err != nil {
-		return policyErr("adapted config is not valid JSON")
+		return nil, policyErr("adapted config is not valid JSON")
 	}
 	if err := json.Unmarshal(baselineJSON, &base); err != nil {
-		return fmt.Errorf("baseline config: %w", err)
+		return nil, fmt.Errorf("baseline config: %w", err)
 	}
 	if strings.Contains(string(fragmentJSON), "{env.") || strings.Contains(string(fragmentJSON), "{file.") {
-		return policyErr("environment and file placeholders are not allowed")
+		return nil, policyErr("environment and file placeholders are not allowed")
 	}
 
 	fragRoutes, err := takeRoutes(frag)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if _, err := takeRoutes(base); err != nil {
-		return fmt.Errorf("baseline config: %w", err)
+		return nil, fmt.Errorf("baseline config: %w", err)
 	}
 	if !reflect.DeepEqual(frag, base) {
-		return policyErr("fragment changes server or global settings; only routes are allowed")
+		return nil, policyErr("fragment changes server or global settings; only routes are allowed")
 	}
 
+	var claims []pathClaim
 	for i, r := range fragRoutes {
 		route, ok := r.(map[string]any)
 		if !ok {
-			return policyErr("route %d is malformed", i)
+			return nil, policyErr("route %d is malformed", i)
 		}
-		if err := checkTopRouteMatch(i, route["match"]); err != nil {
-			return err
+		c, err := checkTopRouteMatch(i, route["match"])
+		if err != nil {
+			return nil, err
 		}
+		claims = append(claims, c...)
 		if err := checkHandlers(route, up); err != nil {
-			return err
+			return nil, err
 		}
 	}
-	return nil
+	if len(claims) == 0 {
+		return nil, policyErr("fragment has no routes")
+	}
+	return uniqueClaims(claims), nil
 }
 
 // takeRoutes removes and returns the routes of the config's only HTTP server.
@@ -179,41 +187,43 @@ func takeRoutes(cfg map[string]any) ([]any, error) {
 
 // checkTopRouteMatch requires every top-level route to match specific paths,
 // so it can't run for other tenants' requests or the gateway's own routes.
-func checkTopRouteMatch(i int, match any) error {
+func checkTopRouteMatch(i int, match any) ([]pathClaim, error) {
 	sets, _ := match.([]any)
 	if len(sets) == 0 {
-		return policyErr("route %d has no path matcher and would run for every request", i)
+		return nil, policyErr("route %d has no path matcher and would run for every request", i)
 	}
+	var claims []pathClaim
 	for _, s := range sets {
 		set, _ := s.(map[string]any)
 		paths, _ := set["path"].([]any)
 		if len(paths) == 0 {
-			return policyErr("route %d has no path matcher and would run for every request", i)
+			return nil, policyErr("route %d has no path matcher and would run for every request", i)
 		}
 		for _, p := range paths {
-			if err := checkRoutePath(i, fmt.Sprint(p)); err != nil {
-				return err
+			c, err := checkRoutePath(i, fmt.Sprint(p))
+			if err != nil {
+				return nil, err
 			}
+			claims = append(claims, c)
 		}
 	}
-	return nil
+	return claims, nil
 }
 
-func checkRoutePath(i int, p string) error {
+func checkRoutePath(i int, p string) (pathClaim, error) {
 	if strings.ContainsAny(p, "{}") {
-		return policyErr("route %d: placeholders are not allowed in paths", i)
+		return pathClaim{}, policyErr("route %d: placeholders are not allowed in paths", i)
 	}
-	trimmed := strings.TrimRight(p, "*/")
-	if !strings.HasPrefix(p, "/") || trimmed == "" || strings.Contains(trimmed, "*") {
-		return policyErr("route %d: path %q is too broad; paths must start with a fixed prefix", i, p)
+	c, ok := claimOf(p)
+	if !ok {
+		return pathClaim{}, policyErr("route %d: path %q is too broad; paths must start with a fixed prefix", i, p)
 	}
-	lower := strings.ToLower(trimmed)
 	for _, r := range reservedPaths {
-		if lower == r || strings.HasPrefix(lower, r+"/") || strings.HasPrefix(r, lower+"/") {
-			return policyErr("route %d: path %q overlaps the gateway's %s", i, p, r)
+		if c.overlaps(pathClaim{prefix: r}) {
+			return pathClaim{}, policyErr("route %d: path %q overlaps the gateway's %s", i, p, r)
 		}
 	}
-	return nil
+	return c, nil
 }
 
 // checkHandlers walks every handler in v, including nested routes, and checks
@@ -345,56 +355,46 @@ func internalIP(ip net.IP) bool {
 
 // checkFragment applies the fragment policy. Results are cached by content,
 // because sync re-checks every stored fragment whenever the bucket changes.
-func (s *deployServer) checkFragment(fragment string) error {
+func (s *deployServer) checkFragment(fragment string) ([]pathClaim, error) {
 	key := hashOf(fragment)
 	s.policyMu.Lock()
-	if err, ok := s.policyCache[key]; ok {
+	if r, ok := s.policyCache[key]; ok {
 		s.policyMu.Unlock()
-		return err
+		return r.claims, r.err
 	}
 	s.policyMu.Unlock()
 
-	err := s.evaluateFragment(fragment)
+	claims, err := s.evaluateFragment(fragment)
 	if err != nil && !isPolicyErr(err) {
-		return err
+		return nil, err
 	}
 	s.policyMu.Lock()
 	if s.policyCache == nil {
-		s.policyCache = map[string]error{}
+		s.policyCache = map[string]policyResult{}
 	}
-	s.policyCache[key] = err
+	s.policyCache[key] = policyResult{claims: claims, err: err}
 	s.policyMu.Unlock()
-	return err
+	return claims, err
 }
 
-func (s *deployServer) evaluateFragment(fragment string) error {
+type policyResult struct {
+	claims []pathClaim
+	err    error
+}
+
+func (s *deployServer) evaluateFragment(fragment string) ([]pathClaim, error) {
 	if err := checkFragmentSource(fragment); err != nil {
-		return err
+		return nil, err
 	}
 	base, err := adaptJSON(s.caddy(), fmt.Sprintf("%s {\n}\n", s.listenAddr))
 	if err != nil {
-		return fmt.Errorf("adapting the empty site block: %w", err)
+		return nil, fmt.Errorf("adapting the empty site block: %w", err)
 	}
 	frag, err := adaptJSON(s.caddy(), fmt.Sprintf("%s {\n%s\n}\n", s.listenAddr, fragment))
 	if err != nil {
-		return policyErr("fragment is not a valid Caddyfile")
+		return nil, policyErr("fragment is not a valid Caddyfile")
 	}
 	return checkFragmentConfig(frag, base, s.upstreams)
-}
-
-// allowedFragments drops stored fragments the policy rejects, so a fragment
-// stored before the policy existed, or written to the bucket directly, can't
-// reach the running config.
-func (s *deployServer) allowedFragments(fragments map[string]string) map[string]string {
-	out := make(map[string]string, len(fragments))
-	for name, frag := range fragments {
-		if err := s.checkFragment(frag); err != nil {
-			log.Printf("WARNING: skipping stored fragment %s: %v", name, err)
-			continue
-		}
-		out[name] = frag
-	}
-	return out
 }
 
 // upstreamPolicy decides which upstream addresses a fragment may use.

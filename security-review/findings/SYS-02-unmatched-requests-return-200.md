@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | none needed; any failure mode below, or a tenant whose fragment removes routes |
 | CWE | CWE-636 Not Failing Securely ('Failing Open') |
-| Status | Open |
+| Status | Fixed on security/fixes (404 inside each fragment and for unowned paths) |
 
 ## Summary
 The merged site block has no terminal "not found" route. Caddy answers any request that no handler writes a response for with `200 OK` and an empty body. This covers unknown paths, and paths under a proxy's base path that none of its flows route. Every way the gateway can lose routes therefore turns into silent `200`s rather than errors: a bucket that lists empty, a fragment deleted by mistake or by `--prune`, a tenant fragment that closes the site block (SRV-01), or a sync that loads an older config.

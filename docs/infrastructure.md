@@ -50,6 +50,7 @@ Cloud Run: caddygee
 | `FIRESTORE_PROJECT_ID` | Detected from metadata server | Adds a `firestore_app` block for this project to the global options, enabling Firestore for `verify_api_key`, `quota` and `kvm`. Without it `verify_api_key` returns 503. The service account needs `roles/datastore.user` |
 | `FIRESTORE_DATABASE_ID` | `(default)` | Firestore database for `firestore_app` |
 | `CADDYGEE_ALLOWED_CALLERS` | Any service account | Comma-separated service account emails allowed to call `/deploy`. Unset, any Google service account that can mint a token for `CADDYGEE_AUDIENCE` can deploy, so set it in every real environment |
+| `CADDYGEE_PATH_OWNERS` | First project to deploy a prefix owns it | Path prefixes assigned to projects, as `project=/prefix,project=/other`. Only the assigned project can route an assigned prefix or anything under it. Set it for prefixes that matter, so no other project can claim them first |
 | `CONFIG_SYNC_INTERVAL` | `30s` | How often each instance checks the bucket and reloads if fragments changed. `/deploy` reloads only the instance that serves it; this is how the rest catch up. `0` disables it |
 
 > `PORT` is injected automatically by Cloud Run and must not be set manually.

@@ -797,7 +797,6 @@ func TestSecurity_TRN07_AssignToResponseKeepsResponsePhase(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestSecurity_TRN08_UnmatchedRequestDoesNotReachOtherTenant(t *testing.T) {
-	securitytest.Open(t, "TRN-08")
 	victim := newTRNBackend(t, "victim")
 	other := newTRNBackend(t, "other")
 	vf, err := trnFragment(t, trnWriteBundle(t, trnBundle{

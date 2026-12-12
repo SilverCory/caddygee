@@ -117,12 +117,40 @@ Every tenant's fragment is merged into the gateway's single site block, so the s
 
 Stored fragments are checked again on every instance at cold start and on each sync. One that fails is left out of the running config, and the server logs a warning naming it.
 
+### Path ownership
+
+A project owns the path prefixes its routes match. No other project can route those prefixes or anything nested in them. Paths are compared without case, as Caddy matches them.
+
+| Situation | Result |
+|---|---|
+| The operator assigned the prefix in `CADDYGEE_PATH_OWNERS` | Only that project can deploy it; others get `409` |
+| Unassigned, and no other project routes it | The deploy claims it |
+| Unassigned, and another project already routes it or a prefix containing it | `409` |
+| Two stored fragments from different projects overlap, for example from before this check existed | The older object is served, and the newer one is dropped with a warning |
+
+The server wraps each fragment in a `handle` block matching only its own prefixes. A request routed into a fragment never reaches another project's routes. A request its routes don't answer gets a 404, as does any path no project owns.
+
+### Checking the bucket before an upgrade
+
+`caddygee-server check` reads every fragment in `CONFIG_BUCKET` and reports which ones the server would serve, and why it would drop the rest. It changes nothing. Run it with the new image and the gateway's settings before deploying a version with stricter checks:
+
+```bash
+docker run --rm \
+  -e CONFIG_BUCKET=<bucket> -e CADDYGEE_PATH_OWNERS="<owners>" \
+  -e GOOGLE_APPLICATION_CREDENTIALS=/adc.json \
+  -v "$HOME/.config/gcloud/application_default_credentials.json:/adc.json:ro" \
+  --entrypoint caddygee-server ghcr.io/silvercory/caddygee:<version> check
+```
+
+It exits `0` when every fragment would be served, `1` when some wouldn't, and `2` when it couldn't read the bucket.
+
 ### Error responses
 
 | Status | Meaning |
 |--------|---------|
 | `400` | Invalid `X-Service-Name` header, empty body, fragment syntax error, or the fragment policy rejected it (the reason is in the response) |
 | `401` | Missing or invalid OIDC token, or the caller isn't in `CADDYGEE_ALLOWED_CALLERS` |
+| `409` | Another project owns one of the fragment's paths (see [Path ownership](#path-ownership)) |
 | `422` | Fragment is valid on its own but breaks the merged config |
 | `503` | Caddy rejected the reload (config was rolled back automatically) |
 | `404` | `DELETE` only: no fragment with that name for the caller's project |

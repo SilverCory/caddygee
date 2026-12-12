@@ -1,0 +1,150 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestClaimOf(t *testing.T) {
+	for in, want := range map[string]string{
+		"/orders":      "/orders",
+		"/orders/":     "/orders",
+		"/orders/*":    "/orders",
+		"/Orders/List": "/orders/list",
+		"/orders*":     "/orders*",
+	} {
+		c, ok := claimOf(in)
+		if !ok || c.String() != want {
+			t.Errorf("claimOf(%q) = %q, %v; want %q", in, c, ok, want)
+		}
+	}
+	for _, in := range []string{"/", "/*", "*", "orders", "/a/*/b", "//*"} {
+		if c, ok := claimOf(in); ok {
+			t.Errorf("claimOf(%q) = %q; want it rejected as too broad", in, c)
+		}
+	}
+}
+
+func TestClaimOverlaps(t *testing.T) {
+	c := func(p string) pathClaim { x, _ := claimOf(p); return x }
+	tests := []struct {
+		a, b string
+		want bool
+	}{
+		{"/orders", "/orders/*", true},
+		{"/orders", "/orders/admin", true},
+		{"/orders/admin", "/orders", true},
+		{"/orders", "/ordersx", false},
+		{"/orders*", "/ordersx", true},
+		{"/ord*", "/orders/admin", true},
+		{"/orders", "/payments", false},
+		{"/deploy", "/dep*", true},
+	}
+	for _, tt := range tests {
+		if got := c(tt.a).overlaps(c(tt.b)); got != tt.want {
+			t.Errorf("%s overlaps %s = %v, want %v", tt.a, tt.b, got, tt.want)
+		}
+	}
+}
+
+func TestParsePathOwners(t *testing.T) {
+	owners, err := parsePathOwners("proj-a=/orders, proj-b=/payments,proj-a=/orders/admin")
+	if err != nil || len(owners) != 3 {
+		t.Fatalf("parsePathOwners = %v, %v", owners, err)
+	}
+	for _, bad := range []string{"proj-a", "=/orders", "proj-a=/", "proj-a=/x/{y}", "proj-a=/orders,proj-b=/orders/admin"} {
+		if _, err := parsePathOwners(bad); err == nil {
+			t.Errorf("parsePathOwners(%q) accepted", bad)
+		}
+	}
+}
+
+func TestOwnership_FirstProjectKeepsItsPaths(t *testing.T) {
+	h := newSrvHarness(t)
+	mustDeploy := func(project, service, frag string, want int) {
+		t.Helper()
+		if rec := h.deploy(project, service, frag); rec.Code != want {
+			t.Fatalf("deploy %s/%s = %d %s; want %d", project, service, rec.Code, rec.Body, want)
+		}
+	}
+	mustDeploy("tenant-a", "orders", "route /orders/* {\n\trespond a\n}", http.StatusOK)
+	mustDeploy("tenant-b", "orders", "route /orders/* {\n\trespond b\n}", http.StatusConflict)
+	mustDeploy("tenant-a", "orders", "route /orders/* {\n\trespond a2\n}", http.StatusOK)
+	mustDeploy("tenant-a", "admin", "route /orders/admin/* {\n\trespond a-admin\n}", http.StatusOK)
+	mustDeploy("tenant-b", "payments", "route /payments/* {\n\trespond b\n}", http.StatusOK)
+
+	loaded := string(h.admin.last())
+	for _, want := range []string{`"/orders"`, `"/orders/*"`, `"/payments"`, `"static_response","status_code":404`} {
+		if !strings.Contains(loaded, want) {
+			t.Errorf("loaded config is missing %s", want)
+		}
+	}
+}
+
+func TestOwnership_OperatorMapTakesPrecedence(t *testing.T) {
+	h := newSrvHarness(t)
+	owners, err := parsePathOwners("tenant-pay=/payments")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.s.pathOwners = owners
+	if rec := h.deploy("tenant-other", "pay", "route /payments/* {\n\trespond x\n}"); rec.Code != http.StatusConflict {
+		t.Fatalf("an unassigned project deployed an assigned prefix: %d %s", rec.Code, rec.Body)
+	}
+	if rec := h.deploy("tenant-pay", "pay", "route /payments/* {\n\trespond x\n}"); rec.Code != http.StatusOK {
+		t.Fatalf("the assigned project's deploy: %d %s", rec.Code, rec.Body)
+	}
+}
+
+func TestOwnership_OldestStoredFragmentWins(t *testing.T) {
+	h := newSrvHarness(t)
+	now := time.Now()
+	plan := h.s.planFragments([]storedFragment{
+		{name: "tenant-new/orders.caddyfile", content: "route /orders/* {\n\trespond new\n}", created: now},
+		{name: "tenant-old/orders.caddyfile", content: "route /orders/* {\n\trespond old\n}", created: now.Add(-time.Hour)},
+		{name: "tenant-bad/files.caddyfile", content: "route /files/* {\n\tfile_server\n}", created: now.Add(-2 * time.Hour)},
+	})
+	if _, ok := plan.served["tenant-old/orders.caddyfile"]; !ok {
+		t.Errorf("the older fragment isn't served: %v", plan.rejected)
+	}
+	if _, ok := plan.rejected["tenant-new/orders.caddyfile"]; !ok {
+		t.Error("the newer conflicting fragment is served")
+	}
+	if _, ok := plan.rejected["tenant-bad/files.caddyfile"]; !ok {
+		t.Error("a fragment the policy rejects is served")
+	}
+}
+
+func TestRunCheck(t *testing.T) {
+	h := newSrvHarness(t)
+	if rec := h.deploy("tenant-a", "orders", "route /orders/* {\n\trespond a\n}"); rec.Code != http.StatusOK {
+		t.Fatalf("deploy: %d %s", rec.Code, rec.Body)
+	}
+	h.gcs.put("bucket", "tenant-b/files.caddyfile", "route /files/* {\n\tfile_server\n}")
+	h.gcs.put("bucket", "tenant-c/orders.caddyfile", "route /orders/* {\n\trespond c\n}")
+	before := len(h.admin.loads)
+
+	var out bytes.Buffer
+	if code := h.s.runCheck(context.Background(), &out); code != 1 {
+		t.Errorf("runCheck = %d, want 1\n%s", code, out.String())
+	}
+	for _, want := range []string{
+		"SERVED   tenant-a/orders.caddyfile  (/orders)",
+		`DROPPED  tenant-b/files.caddyfile  handler "file_server" is not allowed`,
+		"DROPPED  tenant-c/orders.caddyfile  path /orders overlaps /orders, which another project already routes",
+	} {
+		if !strings.Contains(out.String(), want) {
+			t.Errorf("check output is missing %q:\n%s", want, out.String())
+		}
+	}
+	if len(h.admin.loads) != before {
+		t.Error("check loaded a config into Caddy")
+	}
+	if _, ok := h.gcs.get("bucket", "tenant-b/files.caddyfile"); !ok {
+		t.Error("check changed the bucket")
+	}
+}

@@ -249,6 +249,9 @@ func mapProxyEndpointRoutes(ep apigee.ProxyEndpoint, bundle *apigee.Bundle, opts
 	if len(endpoint.Handlers) == 1 {
 		return nil, nil
 	}
+	// A request no flow handles must end here. Otherwise Caddy carries on to
+	// the next route in the shared site block, which may be another tenant's.
+	endpoint.Handlers = append(endpoint.Handlers, StaticResponseHandler{StatusCode: 404})
 	return []*Route{endpoint}, nil
 }
 

@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | unauthenticated internet client; tenant with an ordinary bundle whose base path is `/` or empty |
 | CWE | CWE-668 Exposure of Resource to Wrong Sphere |
-| Status | Open |
+| Status | Fixed on security/fixes (endpoint routes end in a 404; fragments wrapped per owner) |
 
 ## Summary
 A proxy's endpoint route ends in a subroute of its flows. When no flow matches and there is no fallback (no PostFlow request steps, and at least one flow), the subroute returns without writing a response. Caddy then continues to the next top-level route in the shared site block, after the proxy's PreFlow has already run. A bundle with BasePath `/` or empty gets an endpoint route with no matcher. Caddy sorts it last, so it receives every such fall-through request, with the original path and all of the caller's credentials. Apigee would return a 404 from the proxy that owns the base path.

@@ -12,6 +12,11 @@
 //	CONFIG_BUCKET       GCS bucket name holding fragment files (required)
 //	DEPLOY_PORT         HTTP port for the deploy endpoint (default: 9090)
 //	CADDY_ADMIN         Caddy admin API address (default: unix//tmp/caddygee-admin.sock)
+//	CADDYGEE_PATH_OWNERS Path prefixes assigned to projects, "project=/prefix,..." (optional; unassigned prefixes go to the first project to route them)
+//
+// `caddygee-server check` reports which fragments in CONFIG_BUCKET would be
+// served, and why the rest wouldn't, without changing anything.
+//
 //	CADDYFILE_PATH      Path to write the merged Caddyfile (default: /etc/caddy/Caddyfile)
 //	LISTEN_ADDRESS      Caddy listen address passed to the merger (default: :8080)
 //	TRUSTED_PROXIES     Space-separated CIDR ranges for trusted_proxies (default: GCP LB ranges)
@@ -108,7 +113,17 @@ func main() {
 		srv.upstreams.allowLoopback = true
 	}
 
+	owners, err := parsePathOwners(os.Getenv("CADDYGEE_PATH_OWNERS"))
+	if err != nil {
+		log.Fatal(err)
+	}
+	srv.pathOwners = owners
+
 	ctx := context.Background()
+
+	if len(os.Args) > 1 && os.Args[1] == "check" {
+		os.Exit(srv.runCheck(ctx, os.Stdout))
+	}
 
 	// Initialise Firestore client when CONFIG_BUCKET is set (needed for API key
 	// management and debug blocklist). Falls back to env-var-only blocklist on error.
@@ -198,7 +213,8 @@ type deployServer struct {
 	loadedHash        string          // hashOf the Caddyfile Caddy is running; guarded by mu
 	allowedCallers    map[string]bool // CADDYGEE_ALLOWED_CALLERS; empty = any service account
 	policyMu          sync.Mutex
-	policyCache       map[string]error // checkFragment results by fragment hash; guarded by policyMu
+	policyCache       map[string]policyResult // checkFragment results by fragment hash; guarded by policyMu
+	pathOwners        []pathOwner             // CADDYGEE_PATH_OWNERS
 	upstreams         upstreamPolicy
 
 	// Debug token issuance.
@@ -283,7 +299,7 @@ func (s *deployServer) handleDeploy(w http.ResponseWriter, r *http.Request) {
 
 	// --- Gate 0: the fragment policy ---
 	if fragment != nil {
-		if err := s.checkFragment(*fragment); err != nil {
+		if _, err := s.checkFragment(*fragment); err != nil {
 			log.Printf("gate0 policy rejected %s: %v", objName, err)
 			if isPolicyErr(err) {
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -312,6 +328,11 @@ func (s *deployServer) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	merged, err := s.buildMergedCaddyfile(ctx, objName, fragment)
 	if errors.Is(err, errFragmentNotFound) {
 		http.Error(w, "fragment not found", http.StatusNotFound)
+		return
+	}
+	if isPolicyErr(err) {
+		log.Printf("gate2 ownership rejected %s: %v", objName, err)
+		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
 	if err != nil {
@@ -553,16 +574,36 @@ func (s *deployServer) buildMergedCaddyfile(ctx context.Context, objName string,
 	if err != nil {
 		return "", fmt.Errorf("reading GCS fragments: %w", err)
 	}
-	fragments = s.allowedFragments(fragments)
-	if newFragment == nil {
-		if _, ok := fragments[objName]; !ok {
-			return "", errFragmentNotFound
+	stored := storedFragments(attrs, fragments)
+	var updated []storedFragment
+	found := false
+	for _, f := range stored {
+		if f.name != objName {
+			updated = append(updated, f)
+			continue
 		}
-		delete(fragments, objName)
-	} else {
-		fragments[objName] = *newFragment
+		found = true
+		if newFragment != nil {
+			// A redeploy keeps the object's age, so its owner keeps its paths.
+			f.content = *newFragment
+			updated = append(updated, f)
+		}
 	}
-	return mergeFragmentMap(fragments, s.mergeOptions())
+	if newFragment == nil && !found {
+		return "", errFragmentNotFound
+	}
+	if newFragment != nil && !found {
+		updated = append(updated, storedFragment{name: objName, content: *newFragment, created: time.Now()})
+	}
+
+	plan := s.planFragments(updated)
+	if newFragment != nil {
+		if reason, ok := plan.rejected[objName]; ok {
+			return "", &errPolicy{reason: strings.TrimPrefix(reason, "fragment not allowed: ")}
+		}
+	}
+	plan.logRejected(log.Printf)
+	return mergeFragmentMap(plan.servedFragments(), s.mergeOptions())
 }
 
 var errFragmentNotFound = errors.New("fragment not found")
@@ -579,8 +620,9 @@ func (s *deployServer) buildAndWriteCaddyfile(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("reading GCS fragments: %w", err)
 	}
-	fragments = s.allowedFragments(fragments)
-	merged, err := mergeFragmentMap(fragments, s.mergeOptions())
+	plan := s.planFragments(storedFragments(attrs, fragments))
+	plan.logRejected(log.Printf)
+	merged, err := mergeFragmentMap(plan.servedFragments(), s.mergeOptions())
 	if err != nil {
 		return err
 	}

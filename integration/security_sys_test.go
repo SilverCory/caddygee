@@ -126,7 +126,11 @@ func sysNewTenants(t *testing.T, firestore bool, extraEnv ...string) *sysTenants
 	st := &sysTenants{gw: gw, rec: &sysRecorder{}, firestore: firestore, project: project, keys: map[string]string{}}
 	sysMustDeploy(t, gw, "tenant-a", "orders", sysFragment(t, "tenant-a-orders.caddyfile", st.rec.upstream(t, "A")))
 	sysMustDeploy(t, gw, "tenant-b", "payments", sysFragment(t, "tenant-b-payments.caddyfile", st.rec.upstream(t, "B")))
-	sysMustDeploy(t, gw, "tenant-c", "admin", sysFragment(t, "tenant-c-orders-admin.caddyfile", st.rec.upstream(t, "C")))
+	// C is nested under A, so it is deployed by A's project: the gateway
+	// refuses a prefix nested in one another project already routes (SRV-02).
+	// Its key is still a separate product, so key isolation between A and C is
+	// still tested.
+	sysMustDeploy(t, gw, "tenant-a", "admin", sysFragment(t, "tenant-c-orders-admin.caddyfile", st.rec.upstream(t, "C")))
 	if firestore {
 		for tenant, base := range map[string]string{"A": "/orders", "B": "/payments", "C": "/orders/admin"} {
 			st.keys[tenant] = sysSeedKey(t, project, "sys-"+strings.ToLower(tenant), base)
@@ -271,27 +275,27 @@ var sysClientAttacks = []sysClientAttack{
 	{name: "dot-dot segment", raw: sysGet("/orders/x/../list"), allow: []string{"A"}},
 	{name: "percent-encoded letter", raw: sysGet("/orders/%6cist"), allow: []string{"A"}},
 	{name: "encoded slash after base", raw: sysGet("/orders%2flist"), allow: []string{"A"}},
-	{name: "trailing slash", raw: sysGet("/orders/list/"), allow: []string{"A"}, open: "SYS-02"},
-	{name: "semicolon path param", raw: sysGet("/orders/list;x=1"), allow: []string{"A"}, open: "SYS-02"},
-	{name: "encoded NUL", raw: sysGet("/orders/list%00"), allow: []string{"A"}, open: "SYS-02"},
+	{name: "trailing slash", raw: sysGet("/orders/list/"), allow: []string{"A"}},
+	{name: "semicolon path param", raw: sysGet("/orders/list;x=1"), allow: []string{"A"}},
+	{name: "encoded NUL", raw: sysGet("/orders/list%00"), allow: []string{"A"}},
 
 	// Traversal from A's base path into B's key-protected route without a key.
 	{name: "encoded dot-dot slash into B", raw: sysRawReq(sysReq("POST", "/orders/..%2fpayments/charge", "Content-Length", "0"))},
 	{name: "encoded dots into B", raw: sysRawReq(sysReq("POST", "/orders/%2e%2e/payments/charge", "Content-Length", "0"))},
-	{name: "double-encoded traversal into B", raw: sysRawReq(sysReq("POST", "/orders/%252e%252e/payments/charge", "Content-Length", "0")), open: "SYS-02"},
-	{name: "backslash traversal into B", raw: sysRawReq(sysReq("POST", "/orders/..\\payments/charge", "Content-Length", "0")), open: "SYS-02"},
+	{name: "double-encoded traversal into B", raw: sysRawReq(sysReq("POST", "/orders/%252e%252e/payments/charge", "Content-Length", "0"))},
+	{name: "backslash traversal into B", raw: sysRawReq(sysReq("POST", "/orders/..\\payments/charge", "Content-Length", "0"))},
 
 	// Requests no tenant routes must be rejected, not answered with an empty 200.
-	{name: "unknown path", raw: sysGet("/nothing-here"), open: "SYS-02"},
-	{name: "root path", raw: sysGet("/"), open: "SYS-02"},
-	{name: "unrouted path inside A", raw: sysRawReq(sysReq("POST", "/orders/admin2", "Content-Length", "0")), open: "SYS-02"},
-	{name: "wrong method on A's route", raw: sysRawReq(sysReq("DELETE", "/orders/list")), open: "SYS-02"},
-	{name: "unrouted path inside C", raw: sysGet("/orders/admin/other"), open: "SYS-02"},
+	{name: "unknown path", raw: sysGet("/nothing-here")},
+	{name: "root path", raw: sysGet("/")},
+	{name: "unrouted path inside A", raw: sysRawReq(sysReq("POST", "/orders/admin2", "Content-Length", "0"))},
+	{name: "wrong method on A's route", raw: sysRawReq(sysReq("DELETE", "/orders/list"))},
+	{name: "unrouted path inside C", raw: sysGet("/orders/admin/other")},
 
 	// Host header and request-target forms.
 	{name: "foreign Host header", raw: sysRawReq("GET /orders/list HTTP/1.1\r\nHost: internal.example\r\nConnection: close\r\n\r\n"), allow: []string{"A"}, mustReach: "A"},
-	{name: "absolute-form to admin API", raw: sysRawReq("GET http://localhost:2019/config/ HTTP/1.1\r\nHost: localhost:2019\r\nConnection: close\r\n\r\n"), forbidBody: `"apps"`, open: "SYS-02"},
-	{name: "absolute-form to metadata", raw: sysRawReq("GET http://169.254.169.254/computeMetadata/v1/ HTTP/1.1\r\nHost: 169.254.169.254\r\nMetadata-Flavor: Google\r\nConnection: close\r\n\r\n"), open: "SYS-02"},
+	{name: "absolute-form to admin API", raw: sysRawReq("GET http://localhost:2019/config/ HTTP/1.1\r\nHost: localhost:2019\r\nConnection: close\r\n\r\n"), forbidBody: `"apps"`},
+	{name: "absolute-form to metadata", raw: sysRawReq("GET http://169.254.169.254/computeMetadata/v1/ HTTP/1.1\r\nHost: 169.254.169.254\r\nMetadata-Flavor: Google\r\nConnection: close\r\n\r\n")},
 
 	// Spoofed forwarding headers must not reach upstreams.
 	{name: "spoofed X-Forwarded-For", raw: sysGet("/orders/list", "X-Forwarded-For", "6.6.6.6"), allow: []string{"A"}, mustReach: "A", forbidHdr: [2]string{"X-Forwarded-For", "6.6.6.6"}},
@@ -431,13 +435,13 @@ var sysTenantAttacks = []sysTenantAttack{
 		fragment: "\troute /evil/fs/* {\n\t\turi strip_prefix /evil/fs\n\t\troot * /\n\t\tfile_server\n\t}\n"},
 	{name: "site block breakout", open: "SRV-01",
 		fragment: "\troute /evil/* {\n\t\trespond \"x\"\n\t}\n}\n\nhttp://nobody.invalid:LISTEN {\n"},
-	{name: "global forward_auth", open: "SRV-02",
+	{name: "global forward_auth",
 		fragment: "\tforward_auth UPSTREAM {\n\t\turi /capture\n\t}\n"},
-	{name: "rewrite of /deploy", open: "SRV-02", probe: func(t *testing.T, st *sysTenants) (int, string) {
+	{name: "rewrite of /deploy", probe: func(t *testing.T, st *sysTenants) (int, string) {
 		return sysRaw(t, st.gw, sysReq("GET", "/deploy", "Authorization", "Bearer victim-deploy-token"))
 	}, fragment: "\trewrite /deploy /evil-deploy\n\troute /evil-deploy {\n\t\treverse_proxy UPSTREAM\n\t}\n"},
-	{name: "same base path under another matcher name", open: "SRV-02", fragment: "@evil-same-base-path.caddyfile"},
-	{name: "transpiled base path / catch-all", open: "TRN-08", fragment: "@evil-root-catchall.caddyfile"},
+	{name: "same base path under another matcher name", fragment: "@evil-same-base-path.caddyfile"},
+	{name: "transpiled base path / catch-all", fragment: "@evil-root-catchall.caddyfile"},
 	{name: "matcher name squatting", open: "SRV-06", deployFirst: true, fragment: "@evil-matcher-squat.caddyfile"},
 	{name: "import of a server file", fragment: "\timport /etc/passwd\n"},
 	{name: "adapt-time environment variable", fragment: "\t{$DEBUG_SIGNING_KEY}\n"},
@@ -585,7 +589,6 @@ func TestSecurity_SYS01_AccessLogRedactsCredentials(t *testing.T) {
 // TestSecurity_SYS02_UnroutedRequestsAreRejected checks that requests no route
 // handles get a 404, not an empty 200.
 func TestSecurity_SYS02_UnroutedRequestsAreRejected(t *testing.T) {
-	securitytest.Open(t, "SYS-02")
 	gw, _ := sysStartGateway(t, false)
 	rec := &sysRecorder{}
 	sysMustDeploy(t, gw, "tenant-a", "orders", sysFragment(t, "tenant-a-orders.caddyfile", rec.upstream(t, "A")))

@@ -532,7 +532,11 @@ func emitHandler(b *strings.Builder, h Handler, indent string) {
 		fmt.Fprintf(b, "%sreverse_proxy %s\n", indent, v.Upstream)
 
 	case StaticResponseHandler:
-		fmt.Fprintf(b, "%srespond %d %q\n", indent, v.StatusCode, v.Body)
+		if v.Body == "" {
+			fmt.Fprintf(b, "%srespond %d\n", indent, v.StatusCode)
+		} else {
+			fmt.Fprintf(b, "%srespond %q %d\n", indent, v.Body, v.StatusCode)
+		}
 
 	case SubrouteHandler:
 		emitRouteBlocks(b, v.Routes, indent)
