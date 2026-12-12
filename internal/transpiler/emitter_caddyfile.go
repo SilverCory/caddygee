@@ -509,6 +509,7 @@ func emitHandler(b *strings.Builder, h Handler, indent string) {
 		if shortName == "verify_api_key" && len(v.Config) > 0 {
 			var cfg struct {
 				APIKeyRef string `json:"api_key_ref"`
+				BasePath  string `json:"base_path"`
 			}
 			if err := json.Unmarshal(v.Config, &cfg); err == nil {
 				fmt.Fprintf(b, "%s%s {\n", indent, shortName)
@@ -517,6 +518,9 @@ func emitHandler(b *strings.Builder, h Handler, indent string) {
 				}
 				if v.PolicyName != "" {
 					fmt.Fprintf(b, "%s\tpolicy_name %s\n", indent, v.PolicyName)
+				}
+				if cfg.BasePath != "" {
+					fmt.Fprintf(b, "%s\tbase_path %s\n", indent, cfg.BasePath)
 				}
 				fmt.Fprintf(b, "%s}\n", indent)
 				return

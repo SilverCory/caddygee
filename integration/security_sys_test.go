@@ -641,7 +641,7 @@ func TestSecurity_XC01_InactiveDeveloperKeysRejected(t *testing.T) {
 	securitytest.Open(t, "XC-01")
 	gw, _ := sysStartGateway(t, true)
 	rec := &sysRecorder{}
-	sysMustDeploy(t, gw, "tenant-a", "xc", fmt.Sprintf("\troute /xc/* {\n\t\tflow_state\n\t\tverify_api_key {\n\t\t\tapi_key_ref request.header.x-api-key\n\t\t}\n\t\treverse_proxy %s\n\t}\n", rec.upstream(t, "A")))
+	sysMustDeploy(t, gw, "tenant-a", "xc", fmt.Sprintf("\troute /xc/* {\n\t\tflow_state\n\t\tverify_api_key {\n\t\t\tapi_key_ref request.header.x-api-key\n\t\t\tbase_path /xc\n\t\t}\n\t\treverse_proxy %s\n\t}\n", rec.upstream(t, "A")))
 
 	admin := func(method, path string, body any) map[string]any {
 		t.Helper()

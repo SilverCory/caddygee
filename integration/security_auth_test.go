@@ -88,7 +88,6 @@ func (e *authKeyEnv) status(path, key string) (int, string) {
 }
 
 func TestSecurity_KNOWN02_KeyNotMatchedOnRewrittenPath(t *testing.T) {
-	securitytest.Open(t, "KNOWN-02")
 	e := authStartKeyGateway(t)
 	e.seed("auth-k02-orders-key", "auth-k02-orders-app", "auth-k02-orders", []string{"/auth-orders"})
 	e.seed("auth-k02-x-key", "auth-k02-x-app", "auth-k02-x", []string{"/x"})

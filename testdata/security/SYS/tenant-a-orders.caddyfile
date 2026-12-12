@@ -23,6 +23,7 @@
 			verify_api_key {
 				api_key_ref request.header.x-api-key
 				policy_name CheckKey
+				base_path /orders
 			}
 			uri strip_prefix /orders
 			reverse_proxy UPSTREAM

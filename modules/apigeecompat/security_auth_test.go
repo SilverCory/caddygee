@@ -434,7 +434,7 @@ func FuzzVerifyJWTToken(f *testing.F) {
 // FuzzAPIKeyProductMatching: a product only covers requests at or under one of
 // its non-root base paths, on a segment boundary.
 func FuzzAPIKeyProductMatching(f *testing.F) {
-	securitytest.Open(f, "KNOWN-02") // base path semantics; tenant binding (AUTH-01) is tested in integration
+	securitytest.Open(f, "CLI-05") // / and empty base paths cover every path; tenant binding (AUTH-01) is tested in integration
 	seeds := [][2]string{
 		{"/orders", "/orders"}, {"/orders", "/orders/x"}, {"/orders", "/ordersx"},
 		{"/orders/", "/orders"}, {"/", "/payments"}, {"", "/payments"},
