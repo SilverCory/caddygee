@@ -85,8 +85,8 @@ type Handler interface {
 // It must be the first handler in every route.
 type FlowStateHandler struct{}
 
-func (FlowStateHandler) handlerTag()       {}
-func (FlowStateHandler) ModuleID() string  { return "http.handlers.flow_state" }
+func (FlowStateHandler) handlerTag()      {}
+func (FlowStateHandler) ModuleID() string { return "http.handlers.flow_state" }
 
 // PolicyHandler invokes one of the custom apigeecompat Caddy modules.
 type PolicyHandler struct {
@@ -95,7 +95,7 @@ type PolicyHandler struct {
 	Config     json.RawMessage // module-specific JSON config
 }
 
-func (PolicyHandler) handlerTag()      {}
+func (PolicyHandler) handlerTag()        {}
 func (p PolicyHandler) ModuleID() string { return p.Module }
 
 // ReverseProxyHandler is the terminal reverse_proxy directive.
@@ -143,6 +143,15 @@ type ConditionalHandler struct {
 func (ConditionalHandler) handlerTag()      {}
 func (ConditionalHandler) ModuleID() string { return "http.handlers.when" }
 
+// SubrouteHandler runs the first of Routes that matches. Routes must not
+// start with a FlowStateHandler, which would reset the flow variables.
+type SubrouteHandler struct {
+	Routes []*Route
+}
+
+func (SubrouteHandler) handlerTag()      {}
+func (SubrouteHandler) ModuleID() string { return "http.handlers.subroute" }
+
 // Transpile converts an Apigee bundle into a CaddyConfig using the given options.
 func Transpile(bundle *apigee.Bundle, opts Options) (*CaddyConfig, error) {
 	if opts.ListenAddress == "" {
@@ -171,105 +180,90 @@ func Transpile(bundle *apigee.Bundle, opts Options) (*CaddyConfig, error) {
 	return cfg, nil
 }
 
-// mapProxyEndpointRoutes translates one ProxyEndpoint into its ordered route list.
-// Callers are responsible for placing routes into the appropriate Server.
+// mapProxyEndpointRoutes translates one ProxyEndpoint into a single route
+// matched on its base path. Inside it, in order: PreFlow steps, the first
+// matching flow, then the PostFlow fallback. Caddy sorts top-level routes by
+// matcher, so separate PreFlow and flow routes would run in the wrong order,
+// and an unmatched PreFlow route would apply to every proxy on the gateway.
 func mapProxyEndpointRoutes(ep apigee.ProxyEndpoint, bundle *apigee.Bundle, opts Options) ([]*Route, error) {
-	var routes []*Route
-
-	// Resolve all upstream targets (with conditions) for this endpoint.
 	targets := resolveTargetForEndpoint(ep, bundle)
 
-	// PreFlow request steps — always executed, no condition matcher.
-	preRoute := &Route{MatcherName: ""}
-	preRoute.Handlers = append(preRoute.Handlers, FlowStateHandler{})
-	for _, step := range ep.PreFlow.Request.Steps {
-		h := mapStepToHandler(step, bundle)
-		preRoute.Handlers = append(preRoute.Handlers, h)
-	}
-	// Only emit a PreFlow route when there are actual policy steps beyond the FlowStateHandler.
-	if len(preRoute.Handlers) > 1 {
-		routes = append(routes, preRoute)
-	}
+	base := strings.TrimSuffix(strings.TrimSpace(ep.HTTPProxyConnection.BasePath), "/")
 
-	// Derive matcher prefix from options or the endpoint base path.
 	matcherPrefix := opts.MatcherPrefix
-	if matcherPrefix == "" && ep.HTTPProxyConnection.BasePath != "" && ep.HTTPProxyConnection.BasePath != "/" {
-		matcherPrefix = sanitizeName(strings.TrimPrefix(ep.HTTPProxyConnection.BasePath, "/"))
+	if matcherPrefix == "" && base != "" {
+		matcherPrefix = sanitizeName(strings.TrimPrefix(base, "/"))
 	}
 
-	// Named flows.
+	endpoint := &Route{Handlers: []Handler{FlowStateHandler{}}}
+	if base != "" {
+		endpoint.MatcherName = "endpoint_" + sanitizeName(ep.Name)
+		if matcherPrefix != "" {
+			endpoint.MatcherName = matcherPrefix + "__" + endpoint.MatcherName
+		}
+		endpoint.Matcher = &condition.CaddyMatcher{Paths: []string{base, base + "/*"}}
+	}
+
+	for _, step := range ep.PreFlow.Request.Steps {
+		endpoint.Handlers = append(endpoint.Handlers, mapStepToHandler(step, bundle))
+	}
+
+	var flows []*Route
 	for _, flow := range ep.Flows {
 		route, err := mapFlow(flow, bundle, targets, matcherPrefix)
 		if err != nil {
 			return nil, fmt.Errorf("flow %q: %w", flow.Name, err)
 		}
-		// Prefix the flow-level base path matcher from the proxy endpoint.
-		if ep.HTTPProxyConnection.BasePath != "" && ep.HTTPProxyConnection.BasePath != "/" {
+		if base != "" {
 			if route.Matcher == nil {
 				route.Matcher = &condition.CaddyMatcher{}
 			}
-			// Prepend base path to all path matchers.
-			base := strings.TrimSuffix(ep.HTTPProxyConnection.BasePath, "/")
 			for j, p := range route.Matcher.Paths {
 				route.Matcher.Paths[j] = base + p
 			}
-			if len(route.Matcher.Paths) == 0 {
-				// Apigee's BasePath matches the bare base path as well as its
-				// subpaths, so /ola must reach the flow, not just /ola/*.
-				route.Matcher.Paths = []string{base, base + "/*"}
-			}
-			// Strip the base path before forwarding to the upstream (Apigee
-			// passes only the pathsuffix to the backend, not the full path).
-			route.Handlers = prependRewrite(route.Handlers, base)
+			// Apigee passes only the path suffix to the backend.
+			route.Handlers = append([]Handler{RewriteHandler{StripPathPrefix: base}}, route.Handlers...)
 		}
-		routes = append(routes, route)
+		flows = append(flows, route)
 	}
 
-	// PostFlow — append to each route or as its own catch-all route.
-	postSteps := ep.PostFlow.Request.Steps
-	if len(postSteps) > 0 {
-		postRoute := &Route{MatcherName: ""}
-		postRoute.Handlers = append(postRoute.Handlers, FlowStateHandler{})
-		if ep.HTTPProxyConnection.BasePath != "" && ep.HTTPProxyConnection.BasePath != "/" {
-			base := strings.TrimSuffix(ep.HTTPProxyConnection.BasePath, "/")
-			postRoute.Handlers = append(postRoute.Handlers, RewriteHandler{StripPathPrefix: base})
-		}
-		for _, step := range postSteps {
-			postRoute.Handlers = append(postRoute.Handlers, mapStepToHandler(step, bundle))
-		}
-		appendTargetHandlers(postRoute, targets)
-		routes = append(routes, postRoute)
+	// Requests no flow handles run the PostFlow steps and go to the target.
+	// Apigee sends them to the target even without a PostFlow, but adding that
+	// would expose paths the flows don't route today, so it only happens when
+	// there is a PostFlow or no flow at all.
+	fallback := &Route{}
+	if base != "" {
+		fallback.Handlers = append(fallback.Handlers, RewriteHandler{StripPathPrefix: base})
+	}
+	for _, step := range ep.PostFlow.Request.Steps {
+		fallback.Handlers = append(fallback.Handlers, mapStepToHandler(step, bundle))
+	}
+	appendTargetHandlers(fallback, targets)
+	if len(ep.PostFlow.Request.Steps) > 0 || (len(ep.Flows) == 0 && hasTerminal(fallback.Handlers)) {
+		flows = append(flows, fallback)
 	}
 
-	// If there are no named flows and no post-flow, emit a single catch-all route.
-	if len(targets) > 0 && len(routes) == 0 {
-		r := &Route{Handlers: []Handler{FlowStateHandler{}}}
-		if ep.HTTPProxyConnection.BasePath != "" && ep.HTTPProxyConnection.BasePath != "/" {
-			base := strings.TrimSuffix(ep.HTTPProxyConnection.BasePath, "/")
-			r.Handlers = append(r.Handlers, RewriteHandler{StripPathPrefix: base})
-		}
-		appendTargetHandlers(r, targets)
-		routes = append(routes, r)
+	if len(flows) > 0 {
+		endpoint.Handlers = append(endpoint.Handlers, SubrouteHandler{Routes: flows})
 	}
-
-	return routes, nil
+	if len(endpoint.Handlers) == 1 {
+		return nil, nil
+	}
+	return []*Route{endpoint}, nil
 }
 
-// prependRewrite inserts a RewriteHandler that strips base from the URI path,
-// positioned after the FlowStateHandler (which must stay first) if present.
-func prependRewrite(handlers []Handler, base string) []Handler {
-	rw := RewriteHandler{StripPathPrefix: base}
-	if len(handlers) > 0 {
-		if _, ok := handlers[0].(FlowStateHandler); ok {
-			// Insert after FlowStateHandler.
-			result := make([]Handler, 0, len(handlers)+1)
-			result = append(result, handlers[0])
-			result = append(result, rw)
-			result = append(result, handlers[1:]...)
-			return result
+func hasTerminal(hs []Handler) bool {
+	for _, h := range hs {
+		switch v := h.(type) {
+		case ReverseProxyHandler, StaticResponseHandler:
+			return true
+		case ConditionalHandler:
+			if hasTerminal([]Handler{v.Inner}) {
+				return true
+			}
 		}
 	}
-	return append([]Handler{rw}, handlers...)
+	return false
 }
 
 // conditionalTarget holds one RouteRule's upstream URL, optional Google auth
@@ -340,9 +334,6 @@ func mapFlow(flow apigee.Flow, bundle *apigee.Bundle, targets []conditionalTarge
 			route.Matcher = condition.ToCaddyMatcher(node)
 		}
 	}
-
-	// Handler chain: state manager first.
-	route.Handlers = append(route.Handlers, FlowStateHandler{})
 
 	// Request steps.
 	for _, step := range flow.Request.Steps {
@@ -751,13 +742,15 @@ func splitAndTrim(s string) []string {
 
 // verifyAPIKeyConfig is the JSON shape consumed by verify_api_key.
 type verifyAPIKeyConfig struct {
-	APIKeyRef string `json:"api_key_ref"`
+	APIKeyRef  string `json:"api_key_ref"`
+	PolicyName string `json:"policy_name,omitempty"`
 }
 
 func buildVerifyAPIKeyConfig(pol apigee.Policy) verifyAPIKeyConfig {
 	vak := pol.VerifyAPIKey
 	return verifyAPIKeyConfig{
-		APIKeyRef: vak.APIKey.Ref,
+		APIKeyRef:  vak.APIKey.Ref,
+		PolicyName: pol.Name,
 	}
 }
 

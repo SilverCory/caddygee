@@ -517,18 +517,25 @@ func parseConditionalCaddyfile(h httpcaddyfile.Helper) (caddyhttp.MiddlewareHand
 				}
 				c.Inner = json.RawMessage(`{"handler":"cors"}`)
 			case "verify_api_key":
-				var apiKeyRef string
+				var apiKeyRef, policyName string
 				for h.NextBlock(1) {
 					switch h.Val() {
 					case "api_key_ref":
 						if h.NextArg() {
 							apiKeyRef = h.Val()
 						}
+					case "policy_name":
+						if h.NextArg() {
+							policyName = h.Val()
+						}
 					}
 				}
 				obj := `{"handler":"verify_api_key"`
 				if apiKeyRef != "" {
 					obj += fmt.Sprintf(`,"api_key_ref":%s`, jsonString(apiKeyRef))
+				}
+				if policyName != "" {
+					obj += fmt.Sprintf(`,"policy_name":%s`, jsonString(policyName))
 				}
 				obj += `}`
 				c.Inner = json.RawMessage(obj)

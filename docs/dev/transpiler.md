@@ -39,14 +39,18 @@ The parser reads the root XML to locate endpoints and policies, then cross-refer
 
 `transpiler.Transpile(bundle, opts)` maps a `Bundle` to a `CaddyConfig`:
 
-1. For each `ProxyEndpoint`, calls `mapProxyEndpointRoutes`
-2. For each flow (PreFlow → named flows → PostFlow), calls `mapFlow`
-3. `mapFlow` produces a `Route` with:
+1. For each `ProxyEndpoint`, `mapProxyEndpointRoutes` produces one `Route` matched on the endpoint's base path (`path <base> <base>/*`). Its handlers, in order:
+   - A `FlowStateHandler`
+   - The PreFlow request steps
+   - A `SubrouteHandler` holding the named flows, then a fallback route with the PostFlow steps and the target. The first nested route that matches runs. The fallback is added only when there is a PostFlow or no named flow, so requests no flow matches don't reach the upstream
+2. `mapFlow` produces each nested flow `Route` with:
    - A `CaddyMatcher` translated from the flow's `<Condition>` (via `internal/condition/`)
-   - A `FlowStateHandler` as the first handler (always)
+   - A `uri strip_prefix` of the base path, added by `mapProxyEndpointRoutes`
    - Request-phase handlers from `flow.Request.Steps`
    - Response-phase handlers (from `flow.Response.Steps`) placed **before** the terminal handlers
    - Target handlers (google_auth + reverse_proxy) as the terminal handlers
+
+**Why one route per endpoint:** Caddy sorts top-level routes by their matchers, putting unmatched routes last. A separate PreFlow route would run after the flow route had already proxied the request, so its policies would never run; it would also apply to every proxy on the gateway. Nested routes keep their written order and stay inside the endpoint's base path. Nested routes must not start with `flow_state`, which would reset the flow variables the PreFlow set.
 
 **Route ordering note:** Caddy executes handlers in the order they appear in a `route` block. Response-phase handlers must be placed before `reverse_proxy` because `reverse_proxy` is terminal — execution doesn't return from it. A response-phase `assign_message` handler wraps the `ResponseWriter` and intercepts the response as it flows back.
 
@@ -113,29 +117,32 @@ Conditions that cannot be translated are emitted as `# WARNING:` comments and do
 A fragment is a snippet of Caddyfile text that can be inserted verbatim inside a server block. It must:
 
 - Start with named matcher definitions (`@matcherName { ... }`)
-- Follow with `route @matcherName { ... }` blocks
+- Follow with one `route @matcherName { ... }` block per proxy endpoint, with the flows nested inside it
 - Use the `MatcherPrefix` option to avoid name collisions when merged
 
-Example fragment for a service at `/profile-api/v2`:
+Example fragment for a proxy at `/orders` that checks a key in PreFlow:
 
 ```caddyfile
-	@profile_api_v2_get_user {
+	@orders__endpoint_default {
+		path /orders
+		path /orders/*
+	}
+	@orders_get_order {
 		method GET
-		path /profile-api/v2/users/*
+		path /orders/items/*
 	}
 
-	route @profile_api_v2_get_user {
+	route @orders__endpoint_default {
 		flow_state
-		extract_vars {
-			prefix auth
-			header_pattern authorization "Bearer {clienttoken}"
+		verify_api_key {
+			api_key_ref request.header.x-api-key
+			policy_name CheckKey
 		}
-		verify_jwt {
-			algorithm RS256
-			jwks_uri https://auth.example.com/.well-known/jwks.json
-			policy_name VerifyJWT
+
+		route @orders_get_order {
+			uri strip_prefix /orders
+			reverse_proxy https://orders-service.internal
 		}
-		reverse_proxy https://profile-service.internal
 	}
 ```
 

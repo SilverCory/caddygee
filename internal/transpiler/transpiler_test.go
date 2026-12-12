@@ -43,9 +43,18 @@ func TestTranspile_Simple(t *testing.T) {
 	if len(srv.Listen) == 0 || srv.Listen[0] != ":2015" {
 		t.Errorf("listen: %v", srv.Listen)
 	}
-	// 2 named flows → 2 routes.
-	if len(srv.Routes) < 2 {
-		t.Errorf("expected at least 2 routes, got %d", len(srv.Routes))
+	// One route for the endpoint, with the 2 named flows nested in it.
+	if len(srv.Routes) != 1 {
+		t.Fatalf("expected 1 endpoint route, got %d", len(srv.Routes))
+	}
+	var flows int
+	for _, h := range srv.Routes[0].Handlers {
+		if s, ok := h.(transpiler.SubrouteHandler); ok {
+			flows = len(s.Routes)
+		}
+	}
+	if flows < 2 {
+		t.Errorf("expected at least 2 nested flow routes, got %d", flows)
 	}
 }
 

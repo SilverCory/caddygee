@@ -121,76 +121,94 @@ func EmitCaddyfile(cfg *CaddyConfig, opts Options) (string, error) {
 	return b.String(), nil
 }
 
-// emitRoutes writes named matchers and handle blocks at the given indent level.
+// emitRoutes writes named matchers and route blocks at the given indent level.
 func emitRoutes(b *strings.Builder, routes []*Route, indent string) {
-	// Collect named matchers first (must appear before handle blocks).
+	emitMatchers(b, routes, indent)
+	emitRouteBlocks(b, routes, indent)
+}
+
+// emitMatchers declares the named matchers of routes and of every route nested
+// in them, since Caddyfile matchers can only be declared in the site block.
+func emitMatchers(b *strings.Builder, routes []*Route, indent string) {
 	for _, route := range routes {
-		if route.MatcherName == "" || route.Matcher == nil {
-			continue
-		}
-		if !hasConstraints(route.Matcher) {
-			continue
-		}
-		fmt.Fprintf(b, "%s@%s {\n", indent, route.MatcherName)
-		if len(route.Matcher.Methods) > 0 {
-			if route.Matcher.NegateMethods {
-				fmt.Fprintf(b, "%s\tnot method %s\n", indent, strings.Join(route.Matcher.Methods, " "))
-			} else {
-				fmt.Fprintf(b, "%s\tmethod %s\n", indent, strings.Join(route.Matcher.Methods, " "))
+		emitMatcher(b, route, indent)
+		for _, h := range route.Handlers {
+			if s, ok := h.(SubrouteHandler); ok {
+				emitMatchers(b, s.Routes, indent)
 			}
 		}
-		for _, p := range route.Matcher.Paths {
-			fmt.Fprintf(b, "%s\tpath %s\n", indent, p)
-		}
-		for _, p := range route.Matcher.ExcludePaths {
-			fmt.Fprintf(b, "%s\tnot path %s\n", indent, p)
-		}
-		// M4: Sort header keys for deterministic output.
-		headerKeys := make([]string, 0, len(route.Matcher.Headers))
-		for k := range route.Matcher.Headers {
-			headerKeys = append(headerKeys, k)
-		}
-		sort.Strings(headerKeys)
-		for _, k := range headerKeys {
-			// M3: Quote header values so spaces and special chars are safe.
-			fmt.Fprintf(b, "%s\theader %s %q\n", indent, k, route.Matcher.Headers[k])
-		}
-		for _, h := range route.Matcher.HeadersPresent {
-			// Caddy requires "header <Field> *" to match presence (any non-empty value).
-			fmt.Fprintf(b, "%s\theader %s *\n", indent, h)
-		}
-		// M4: Sort header regexp keys for deterministic output.
-		hrKeys := make([]string, 0, len(route.Matcher.HeaderRegexp))
-		for k := range route.Matcher.HeaderRegexp {
-			hrKeys = append(hrKeys, k)
-		}
-		sort.Strings(hrKeys)
-		for _, k := range hrKeys {
-			fmt.Fprintf(b, "%s\theader_regexp %s %q\n", indent, k, route.Matcher.HeaderRegexp[k])
-		}
-		// Negated header regexp.
-		nhrKeys := make([]string, 0, len(route.Matcher.NegateHeaderRegexp))
-		for k := range route.Matcher.NegateHeaderRegexp {
-			nhrKeys = append(nhrKeys, k)
-		}
-		sort.Strings(nhrKeys)
-		for _, k := range nhrKeys {
-			fmt.Fprintf(b, "%s\tnot header_regexp %s %q\n", indent, k, route.Matcher.NegateHeaderRegexp[k])
-		}
-		fmt.Fprintf(b, "%s}\n", indent)
+	}
+}
 
-		// Emit warnings for untranslatable conditions as comments.
-		for _, warn := range route.Matcher.Unsupported {
-			fmt.Fprintf(b, "%s# WARNING: %s\n", indent, warn)
-		}
-		if route.UnsupportedCondition != "" && len(route.Matcher.Unsupported) > 0 {
-			// Flatten to a single line so multi-line conditions don't break Caddyfile parsing.
-			flat := strings.Join(strings.Fields(route.UnsupportedCondition), " ")
-			fmt.Fprintf(b, "%s# Original condition: %s\n", indent, flat)
+func emitMatcher(b *strings.Builder, route *Route, indent string) {
+	if route.MatcherName == "" || route.Matcher == nil {
+		return
+	}
+	if !hasConstraints(route.Matcher) {
+		return
+	}
+	fmt.Fprintf(b, "%s@%s {\n", indent, route.MatcherName)
+	if len(route.Matcher.Methods) > 0 {
+		if route.Matcher.NegateMethods {
+			fmt.Fprintf(b, "%s\tnot method %s\n", indent, strings.Join(route.Matcher.Methods, " "))
+		} else {
+			fmt.Fprintf(b, "%s\tmethod %s\n", indent, strings.Join(route.Matcher.Methods, " "))
 		}
 	}
+	for _, p := range route.Matcher.Paths {
+		fmt.Fprintf(b, "%s\tpath %s\n", indent, p)
+	}
+	for _, p := range route.Matcher.ExcludePaths {
+		fmt.Fprintf(b, "%s\tnot path %s\n", indent, p)
+	}
+	// M4: Sort header keys for deterministic output.
+	headerKeys := make([]string, 0, len(route.Matcher.Headers))
+	for k := range route.Matcher.Headers {
+		headerKeys = append(headerKeys, k)
+	}
+	sort.Strings(headerKeys)
+	for _, k := range headerKeys {
+		// M3: Quote header values so spaces and special chars are safe.
+		fmt.Fprintf(b, "%s\theader %s %q\n", indent, k, route.Matcher.Headers[k])
+	}
+	for _, h := range route.Matcher.HeadersPresent {
+		// Caddy requires "header <Field> *" to match presence (any non-empty value).
+		fmt.Fprintf(b, "%s\theader %s *\n", indent, h)
+	}
+	// M4: Sort header regexp keys for deterministic output.
+	hrKeys := make([]string, 0, len(route.Matcher.HeaderRegexp))
+	for k := range route.Matcher.HeaderRegexp {
+		hrKeys = append(hrKeys, k)
+	}
+	sort.Strings(hrKeys)
+	for _, k := range hrKeys {
+		fmt.Fprintf(b, "%s\theader_regexp %s %q\n", indent, k, route.Matcher.HeaderRegexp[k])
+	}
+	// Negated header regexp.
+	nhrKeys := make([]string, 0, len(route.Matcher.NegateHeaderRegexp))
+	for k := range route.Matcher.NegateHeaderRegexp {
+		nhrKeys = append(nhrKeys, k)
+	}
+	sort.Strings(nhrKeys)
+	for _, k := range nhrKeys {
+		fmt.Fprintf(b, "%s\tnot header_regexp %s %q\n", indent, k, route.Matcher.NegateHeaderRegexp[k])
+	}
+	fmt.Fprintf(b, "%s}\n", indent)
 
-	// Emit route blocks (preserves handler order without Caddy's directive ordering).
+	// Emit warnings for untranslatable conditions as comments.
+	for _, warn := range route.Matcher.Unsupported {
+		fmt.Fprintf(b, "%s# WARNING: %s\n", indent, warn)
+	}
+	if route.UnsupportedCondition != "" && len(route.Matcher.Unsupported) > 0 {
+		// Flatten to a single line so multi-line conditions don't break Caddyfile parsing.
+		flat := strings.Join(strings.Fields(route.UnsupportedCondition), " ")
+		fmt.Fprintf(b, "%s# Original condition: %s\n", indent, flat)
+	}
+}
+
+// emitRouteBlocks writes one route block per route; a route block keeps its
+// handlers in the order written.
+func emitRouteBlocks(b *strings.Builder, routes []*Route, indent string) {
 	for _, route := range routes {
 		if route.MatcherName != "" && route.Matcher != nil && hasConstraints(route.Matcher) {
 			fmt.Fprintf(b, "\n%sroute @%s {\n", indent, route.MatcherName)
@@ -493,6 +511,9 @@ func emitHandler(b *strings.Builder, h Handler, indent string) {
 				if cfg.APIKeyRef != "" {
 					fmt.Fprintf(b, "%s\tapi_key_ref %s\n", indent, cfg.APIKeyRef)
 				}
+				if v.PolicyName != "" {
+					fmt.Fprintf(b, "%s\tpolicy_name %s\n", indent, v.PolicyName)
+				}
 				fmt.Fprintf(b, "%s}\n", indent)
 				return
 			}
@@ -512,6 +533,9 @@ func emitHandler(b *strings.Builder, h Handler, indent string) {
 
 	case StaticResponseHandler:
 		fmt.Fprintf(b, "%srespond %d %q\n", indent, v.StatusCode, v.Body)
+
+	case SubrouteHandler:
+		emitRouteBlocks(b, v.Routes, indent)
 
 	case ConditionalHandler:
 		// Skip the conditional wrapper entirely when the inner handler has no

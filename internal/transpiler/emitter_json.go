@@ -10,14 +10,14 @@ import (
 
 // caddyJSONServer is the Caddy JSON schema for a single HTTP server.
 type caddyJSONServer struct {
-	Listen []string        `json:"listen"`
+	Listen []string         `json:"listen"`
 	Routes []caddyJSONRoute `json:"routes,omitempty"`
 }
 
 // caddyJSONRoute is a single Caddy route in JSON format.
 type caddyJSONRoute struct {
-	Match   []json.RawMessage `json:"match,omitempty"`
-	Handle  []json.RawMessage `json:"handle"`
+	Match  []json.RawMessage `json:"match,omitempty"`
+	Handle []json.RawMessage `json:"handle"`
 	// Terminal prevents subsequent routes from matching when this one matches.
 	Terminal bool `json:"terminal,omitempty"`
 }
@@ -161,7 +161,7 @@ func handlerToJSON(h Handler) (json.RawMessage, error) {
 			return nil, nil
 		}
 		return json.Marshal(map[string]any{
-			"handler":            "rewrite",
+			"handler":           "rewrite",
 			"strip_path_prefix": v.StripPathPrefix,
 		})
 
@@ -196,6 +196,17 @@ func handlerToJSON(h Handler) (json.RawMessage, error) {
 			"status_code": v.StatusCode,
 			"body":        v.Body,
 		})
+
+	case SubrouteHandler:
+		routes := make([]caddyJSONRoute, 0, len(v.Routes))
+		for _, r := range v.Routes {
+			jr, err := routeToJSON(r)
+			if err != nil {
+				return nil, err
+			}
+			routes = append(routes, jr)
+		}
+		return json.Marshal(map[string]any{"handler": "subroute", "routes": routes})
 
 	case ConditionalHandler:
 		inner, err := handlerToJSON(v.Inner)
