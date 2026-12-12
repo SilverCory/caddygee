@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | Unauthenticated internet client holding any valid low-privilege token |
 | CWE | CWE-444 Inconsistent Interpretation of HTTP Requests |
-| Status | Open |
+| Status | Fixed on release (verify_jwt, verify_google_idtoken and verify_api_key reject a request carrying more than one credential value with 401) |
 
 ## Summary
 `extractBearer` reads `r.Header.Get("Authorization")`, which is only the first value. A client can send two `Authorization` headers: a valid low-privilege token first, then a forged token with the claims it wants. The gateway verifies the first and forwards both. Backends often trust claims from the gateway-verified JWT without checking the signature again. Some read the last value, or the comma-joined value. Such a backend acts on the forged claims. Apigee joins duplicate headers into one value, which then fails verification, so this is more permissive than Apigee.

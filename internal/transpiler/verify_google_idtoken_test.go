@@ -53,14 +53,8 @@ func TestEmitCaddyfile_VerifyGoogleIDToken_NoAllowlist(t *testing.T) {
 			{Name: "default", HTTPTargetConnection: apigee.HTTPTargetConnection{URL: "https://backend.internal"}},
 		},
 	}
-	out, err := transpiler.Emit(bundle, transpiler.Options{Format: "caddyfile", ListenAddress: ":2015"})
-	if err != nil {
-		t.Fatalf("Emit: %v", err)
-	}
-	if !strings.Contains(out, "audience https://api.example.com") {
-		t.Errorf("missing audience; got:\n%s", out)
-	}
-	if strings.Contains(out, "allowed_emails") {
-		t.Errorf("unexpected allowed_emails; got:\n%s", out)
+	_, err := transpiler.Emit(bundle, transpiler.Options{Format: "caddyfile", ListenAddress: ":2015"})
+	if err == nil || !strings.Contains(err.Error(), "AllowedEmails") {
+		t.Fatalf("Emit without <AllowedEmails>: got err %v, want an error naming AllowedEmails", err)
 	}
 }

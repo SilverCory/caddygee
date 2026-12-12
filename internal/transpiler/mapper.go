@@ -527,7 +527,10 @@ func mapPolicyToHandler(pol apigee.Policy, bundle *apigee.Bundle, phase string) 
 			Config:     raw,
 		}, nil
 	case "VerifyGoogleIDToken":
-		cfg := buildVerifyGoogleIDTokenConfig(pol)
+		cfg, err := buildVerifyGoogleIDTokenConfig(pol)
+		if err != nil {
+			return nil, err
+		}
 		raw, _ := json.Marshal(cfg)
 		return PolicyHandler{
 			Module:     "http.handlers.verify_google_idtoken",
@@ -646,7 +649,7 @@ type verifyGoogleIDTokenConfig struct {
 	AllowedEmails []string `json:"allowed_emails,omitempty"`
 }
 
-func buildVerifyGoogleIDTokenConfig(pol apigee.Policy) verifyGoogleIDTokenConfig {
+func buildVerifyGoogleIDTokenConfig(pol apigee.Policy) (verifyGoogleIDTokenConfig, error) {
 	vg := pol.VerifyGoogleIDToken
 	cfg := verifyGoogleIDTokenConfig{
 		PolicyName: pol.Name,
@@ -657,7 +660,10 @@ func buildVerifyGoogleIDTokenConfig(pol apigee.Policy) verifyGoogleIDTokenConfig
 			cfg.AllowedEmails = append(cfg.AllowedEmails, e)
 		}
 	}
-	return cfg
+	if len(cfg.AllowedEmails) == 0 {
+		return cfg, errors.New("<AllowedEmails> needs at least one <Email>: without it any Google account can call")
+	}
+	return cfg, nil
 }
 
 func buildServiceCalloutConfig(pol apigee.Policy) serviceCalloutConfig {

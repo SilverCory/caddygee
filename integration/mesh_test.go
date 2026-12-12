@@ -34,6 +34,7 @@ func TestMesh_VerifyGoogleIDToken_Accepts(t *testing.T) {
 		verify_google_idtoken {
 			policy_name MeshAuth
 			audience    https://service-b.run.app
+			allowed_emails svc@proj.iam.gserviceaccount.com
 		}
 		assign_message {
 			set_header X-Caller-Email "{google_idtoken.MeshAuth.email}"
@@ -74,6 +75,7 @@ func TestMesh_VerifyGoogleIDToken_Rejects(t *testing.T) {
 		verify_google_idtoken {
 			policy_name MeshAuth
 			audience    https://service-b.run.app
+			allowed_emails svc@proj.iam.gserviceaccount.com
 		}
 		reverse_proxy %s
 	}

@@ -159,7 +159,13 @@ func (v *VerifyAPIKey) ServeHTTP(w http.ResponseWriter, r *http.Request, next ca
 		return v.reject(w, http.StatusServiceUnavailable, "system.FailedToResolveAPIKey", "API key enforcement unavailable")
 	}
 
-	key := v.resolveKey(r)
+	key, ok := v.resolveKey(r)
+	if !ok {
+		debugLog(r, v.logger, "verify_api_key: rejected — more than one key value",
+			zap.String("policy", v.PolicyName),
+		)
+		return v.reject(w, http.StatusUnauthorized, "InvalidAPIKey", "API key validation failed")
+	}
 	if key == "" {
 		debugLog(r, v.logger, "verify_api_key: rejected — missing key",
 			zap.String("policy", v.PolicyName),
@@ -274,17 +280,26 @@ func (v *VerifyAPIKey) ServeHTTP(w http.ResponseWriter, r *http.Request, next ca
 	return next.ServeHTTP(w, r)
 }
 
-func (v *VerifyAPIKey) resolveKey(r *http.Request) string {
-	ref := strings.ToLower(strings.TrimSpace(v.APIKeyRef))
-	if strings.HasPrefix(ref, "request.header.") {
-		headerName := v.APIKeyRef[len("request.header."):]
-		return r.Header.Get(headerName)
+// resolveKey returns the API key, and false when the key header has more than
+// one value: only one could be verified, and the rest would reach the upstream
+// unchecked.
+func (v *VerifyAPIKey) resolveKey(r *http.Request) (string, bool) {
+	ref := strings.TrimSpace(v.APIKeyRef)
+	if strings.HasPrefix(strings.ToLower(ref), "request.header.") {
+		vals := r.Header.Values(ref[len("request.header."):])
+		switch len(vals) {
+		case 0:
+			return "", true
+		case 1:
+			return vals[0], true
+		}
+		return "", false
 	}
 	// Flow variable reference.
 	if fs, ok := GetFlowState(r.Context()); ok {
-		return fs.GetString(v.APIKeyRef)
+		return fs.GetString(v.APIKeyRef), true
 	}
-	return ""
+	return "", true
 }
 
 // hashKey returns a safe Firestore document ID for the given API key.

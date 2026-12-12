@@ -59,6 +59,11 @@ On a deployed gateway, every route belongs to the project that deployed it. cadd
 }
 ```
 
+**`developers/{developer_id}`** — the app's developer. If the document exists and belongs to the app's project, its `status` must be `"active"`, so deactivating a developer revokes all its apps' keys. Apps whose developer has no document, such as those `caddygee-cli consumers sync` creates, aren't affected:
+```json
+{ "email": "jane@example.com", "status": "active", "project": "my-project" }
+```
+
 **`api_products/{product_id}`** — the proxy's `base_path` must be at or under one of `base_paths` (empty matches any path; see [`verify_api_key`](#verify_api_key)):
 ```json
 {
@@ -280,7 +285,12 @@ internal error details.
 
 Supports RS256 and RS512 with either a static PEM public key or a JWKS URI
 (auto-refreshed every 5 minutes using a provisioned HTTP client with 10s timeout).
-Validates `exp`, `nbf`, `iss`, and optionally `aud`.
+Validates `exp`, `nbf`, and, when configured, `iss`, `aud`, `sub` and additional
+claims.
+
+The request must carry exactly one `Authorization: Bearer <token>` header. Several
+`Authorization` headers, or a value holding more than one token, get `401`, because
+only one could be verified and the rest would reach the upstream unchecked.
 
 ```caddyfile
 # JWKS endpoint (recommended)
@@ -308,7 +318,38 @@ verify_jwt {
 | `public_key <pem>` | PEM-encoded RSA public key |
 | `issuer <string>` | Expected `iss` claim value |
 | `audience <string>` | Expected `aud` claim value (optional) |
+| `issuer_ref <variable>` | Flow variable holding the expected `iss`, read per request. An unset variable rejects the token |
+| `audience_ref <variable>` | Flow variable holding the expected `aud`, read per request. An unset variable rejects the token |
+| `subject <string>` | Expected `sub` claim value |
+| `subject_ref <variable>` | Flow variable holding the expected `sub`, read per request. An unset variable rejects the token |
+| `claim <name> <type> [array] value <value>...` | The claim must equal the value. `type` is `string`, `number` or `boolean`; types must match exactly, so `"3"` is not `3`. With `array`, the claim must be an array holding exactly these values, in any order. Repeatable |
+| `claim <name> <type> [array] ref <variable>` | As above, with the expected value read from a flow variable per request. For an array, a string variable is split on commas. An unset variable rejects the token |
 | `policy_name <string>` | Namespaces decoded claims in flow state (**required**) |
+
+A literal and a `_ref` for the same claim are mutually exclusive.
+
+### VerifyJWT transpilation
+
+The transpiler maps the elements below. Any other element or attribute fails the
+transpile with an error naming it, so no check the policy asks for is silently
+dropped.
+
+| Policy element | Subdirective |
+|---|---|
+| `<Algorithm>` | `algorithm` |
+| `<PublicKey><Value>` (PEM text) | `public_key` |
+| `<PublicKey><JWKS uri="...">` | `jwks_uri` |
+| `<Issuer>` / `<Issuer ref>` | `issuer` / `issuer_ref` |
+| `<Audience>` / `<Audience ref>` | `audience` / `audience_ref` |
+| `<Subject>` / `<Subject ref>` | `subject` / `subject_ref` |
+| `<AdditionalClaims><Claim name type array ref>` | `claim`. A literal array value is split on commas |
+| `<IgnoreUnresolvedVariables>false` | none: unresolved variables always reject the token |
+| `<DisplayName>`, `<Description>`, empty `<Properties/>` | none |
+
+Rejected, among others: `<Source>`, `<Id>`, `<TimeAllowance>`, `<MaxLifespan>`,
+`<SecretKey>`, `<AdditionalHeaders>`, `<PublicKey><Value ref>`, `<JWKS ref>` or
+`uriRef`, `<Certificate>`, a `map` claim, an element with both a value and a `ref`,
+and `<IgnoreUnresolvedVariables>true`.
 
 ---
 
@@ -322,11 +363,22 @@ by Cloud Run service-to-service callers. Missing or invalid token or wrong `aud`
 `401`. Valid token whose email is not in the allowlist: `403`. On success, stores
 `google_idtoken.<policy_name>.email`, `.sub` and `.hd` as flow variables.
 
-With no allowlist, any Google-issued token with the right audience is accepted. Use
-`<AllowedEmails>` to restrict callers to specific service accounts.
+An allowlist is required. Anyone can mint a Google ID token for any audience from
+their own project, so without one the policy would authenticate nobody. A policy
+without `<AllowedEmails>` fails the transpile, and a `verify_google_idtoken` without
+`allowed_emails` fails to load. Emails are compared case-insensitively. An entry
+`*@<domain>`, such as `*@my-project.iam.gserviceaccount.com`, allows every email at
+exactly that domain, not its subdomains. No other wildcard is accepted.
 
-Bundle policy (`<Audience>` is required; a missing or blank value fails the transpile
-rather than producing an open route):
+The request must carry exactly one `Authorization: Bearer <token>` header; more get
+`401`. After verifying the token, the policy removes the `Authorization` header, so
+the upstream never receives it. The token's audience is the gateway, so an upstream
+holding it could replay it to the gateway's other routes and to `/deploy`. Set
+`forward_token` in a hand-written Caddyfile only when the upstream must see the
+token; the transpiler never emits it.
+
+Bundle policy (`<Audience>` and at least one `<Email>` are required; a missing or
+blank value fails the transpile rather than producing an open route):
 
 ```xml
 <VerifyGoogleIDToken name="VerifyCaller">
@@ -351,7 +403,8 @@ verify_google_idtoken {
 |---|---|---|
 | `name` attribute | `policy_name <string>` | Namespaces flow variables (**required**) |
 | `<Audience>` | `audience <url>` | Expected `aud` claim, usually this service's Cloud Run URL (**required**) |
-| `<AllowedEmails><Email>` (repeatable) | `allowed_emails <email>...` | Caller email allowlist; absent or empty means any valid token is accepted |
+| `<AllowedEmails><Email>` (repeatable) | `allowed_emails <email>...` | Caller email allowlist, exact or `*@<domain>` (**required**) |
+| none | `forward_token` | Keep the verified token in `Authorization` for the upstream (default: removed) |
 
 ---
 
@@ -487,7 +540,14 @@ cors {
 Validates an API key against Firestore when `firestore_app` is configured. The
 key is SHA-256 hashed, then resolved key → app → product (see
 [Firestore data model](#firestore-data-model)): the key must be enabled, its app
-approved, and one of the app's products must cover the request path.
+approved, its developer active (when the developer has a document in the app's
+project), and one of the app's products must cover the request path. A key header
+sent more than once gets `401`.
+
+Keys, apps, developers and products are cached for 5 minutes, so revoking any of
+them takes up to 5 minutes to apply. A lookup that finds nothing is cached for 10
+seconds. Each cache holds at most 10,000 found and 4,096 not-found entries, evicting
+the least recently used, so random keys can't grow memory without bound.
 
 Without Firestore the policy is fail-closed and returns `503`. Set `passthrough`
 to let requests through unchecked instead.

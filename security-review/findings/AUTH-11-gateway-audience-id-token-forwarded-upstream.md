@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | Tenant with deploy rights, through its own upstream |
 | CWE | CWE-294 Authentication Bypass by Capture-replay |
-| Status | Open |
+| Status | Fixed on release (verify_google_idtoken removes the Authorization header after verifying it unless forward_token is set) |
 
 ## Summary
 `verify_google_idtoken` checks the caller's bearer token and then passes the request on with the token still in `Authorization`. `reverse_proxy` forwards that header to the tenant's backend. The documented audience for both `verify_google_idtoken` and the deploy server (`CADDYGEE_AUDIENCE`) is the gateway's public URL. So a token a service sends to tenant A's proxy is a bearer credential for the gateway itself. A's backend can replay it, for up to an hour, against:

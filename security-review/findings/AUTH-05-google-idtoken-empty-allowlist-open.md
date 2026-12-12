@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | Unauthenticated internet client with any Google account or service account |
 | CWE | CWE-1188 Insecure Default Initialization of Resource |
-| Status | Open |
+| Status | Fixed on release (allowed_emails is required by the transpiler and at provision; exact or anchored *@domain matching, case-insensitive) |
 
 ## Summary
 Without `<AllowedEmails>`, the module accepts any Google-signed ID token whose `aud` matches. Anyone can mint such a token for an arbitrary audience by creating a service account in their own project. So the policy authenticates nothing. The description, "verifies Cloud Run service-to-service callers", suggests Cloud Run IAM semantics, but no IAM check takes place.

@@ -105,9 +105,9 @@ func (v *VerifyJWT) Provision(ctx caddy.Context) error {
 
 // ServeHTTP verifies the JWT and populates flow variables, then calls next.
 func (v *VerifyJWT) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp.Handler) error {
-	rawToken := extractBearer(r)
-	if rawToken == "" {
-		debugLog(r, v.logger, "verify_jwt: rejected — no bearer token",
+	rawToken, ok := singleBearer(r)
+	if !ok {
+		debugLog(r, v.logger, "verify_jwt: rejected — no single bearer token",
 			zap.String("policy", v.PolicyName))
 		return v.unauthorized(w, "missing or malformed Authorization header")
 	}
@@ -303,12 +303,19 @@ func parseRSAPublicKey(pemStr string) (*rsa.PublicKey, error) {
 	return rsaKey, nil
 }
 
-func extractBearer(r *http.Request) string {
-	auth := r.Header.Get("Authorization")
-	if strings.HasPrefix(auth, "Bearer ") {
-		return auth[7:]
+// singleBearer returns the bearer token, and false unless the request has
+// exactly one Authorization header holding one token. With several, only one
+// could be verified and the others would reach the upstream unchecked.
+func singleBearer(r *http.Request) (string, bool) {
+	vals := r.Header.Values("Authorization")
+	if len(vals) != 1 || !strings.HasPrefix(vals[0], "Bearer ") {
+		return "", false
 	}
-	return ""
+	tok := vals[0][len("Bearer "):]
+	if tok == "" || strings.ContainsAny(tok, " \t,") {
+		return "", false
+	}
+	return tok, true
 }
 
 func parseVerifyJWTCaddyfile(h httpcaddyfile.Helper) (caddyhttp.MiddlewareHandler, error) {
