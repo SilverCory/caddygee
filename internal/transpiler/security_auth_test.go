@@ -19,7 +19,6 @@ func authTranspile(t *testing.T, bundle string) (string, error) {
 }
 
 func TestSecurity_AUTH03_VerifyJWTClaimConstraintsAreNotDropped(t *testing.T) {
-	securitytest.Open(t, "AUTH-03")
 	out, err := authTranspile(t, "jwt_ref")
 	if err != nil {
 		return // refusing to transpile an unenforceable policy is the secure outcome

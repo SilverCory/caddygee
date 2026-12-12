@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | Internet client holding any token signed by the same key or JWKS (for example a token issued for a different API by a shared identity provider) |
 | CWE | CWE-1025 Comparison Using Wrong Factors / CWE-287 Improper Authentication |
-| Status | Open |
+| Status | Fixed on release (verify_jwt enforces ref Issuer and Audience, Subject and AdditionalClaims; any other VerifyJWT element or attribute fails the transpile) |
 
 ## Summary
 The Apigee VerifyJWT struct parses only the text of `<Algorithm>`, `<PublicKey>`, `<Issuer>` and `<Audience>`. Apigee also accepts `<Audience ref="var"/>` and `<Issuer ref="var"/>`, and supports `<Subject>`, `<AdditionalClaims>`, `<TimeAllowance>` and `<Source>`. The transpiler drops all of these without a warning. `verify_jwt` then skips the issuer and audience checks because their values are empty.

@@ -42,6 +42,16 @@ type VerifyJWT struct {
 	Issuer string `json:"issuer,omitempty"`
 	// Audience, if non-empty, must match the "aud" claim.
 	Audience string `json:"audience,omitempty"`
+	// IssuerRef, AudienceRef and SubjectRef name flow variables holding the
+	// expected iss, aud and sub, resolved per request. An unset variable
+	// rejects the token.
+	IssuerRef   string `json:"issuer_ref,omitempty"`
+	AudienceRef string `json:"audience_ref,omitempty"`
+	// Subject, if non-empty, must equal the "sub" claim.
+	Subject    string `json:"subject,omitempty"`
+	SubjectRef string `json:"subject_ref,omitempty"`
+	// Claims must each be present in the token with the configured value.
+	Claims []JWTClaim `json:"claims,omitempty"`
 	// PolicyName is used to namespace the claim flow variables.
 	PolicyName string `json:"policy_name"`
 
@@ -84,6 +94,9 @@ func (v *VerifyJWT) Provision(ctx caddy.Context) error {
 			return fmt.Errorf("verify_jwt: %w", err)
 		}
 		v.rsaKey = key
+	}
+	if err := v.validateClaimConfig(); err != nil {
+		return fmt.Errorf("verify_jwt: %w", err)
 	}
 	// C3: provisioned HTTP client with timeout for JWKS fetches.
 	v.jwksClient = &http.Client{Timeout: 10 * time.Second}
@@ -140,6 +153,11 @@ func (v *VerifyJWT) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddy
 				zap.Any("got", claims["aud"]), zap.String("want", v.Audience))
 			return v.unauthorized(w, "JWT validation failed")
 		}
+	}
+	if err := v.checkClaims(r, claims); err != nil {
+		debugLog(r, v.logger, "verify_jwt: rejected — claim check failed",
+			zap.String("policy", v.PolicyName), zap.Error(err))
+		return v.unauthorized(w, "JWT validation failed")
 	}
 	// M1: enforce not-before.
 	if nbf, ok := claims["nbf"]; ok {
@@ -329,6 +347,33 @@ func parseVerifyJWTCaddyfile(h httpcaddyfile.Helper) (caddyhttp.MiddlewareHandle
 					return nil, h.ArgErr()
 				}
 				v.PolicyName = h.Val()
+			case "issuer_ref", "audience_ref", "subject", "subject_ref":
+				name := h.Val()
+				if !h.NextArg() {
+					return nil, h.ArgErr()
+				}
+				val := h.Val()
+				if h.NextArg() {
+					return nil, h.ArgErr()
+				}
+				switch name {
+				case "issuer_ref":
+					v.IssuerRef = val
+				case "audience_ref":
+					v.AudienceRef = val
+				case "subject":
+					v.Subject = val
+				case "subject_ref":
+					v.SubjectRef = val
+				}
+			case "claim":
+				c, err := parseJWTClaimArgs(h.RemainingArgs())
+				if err != nil {
+					return nil, h.Err(err.Error())
+				}
+				v.Claims = append(v.Claims, c)
+			default:
+				return nil, h.Errf("unrecognised subdirective %q", h.Val())
 			}
 		}
 	}
