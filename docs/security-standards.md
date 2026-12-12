@@ -59,7 +59,7 @@ Treat every tenant as a hostile client of the gateway, not as a trusted operator
 | Client data can't write trusted flow variables (`verifyapikey.*`, `environment.*`, and so on) | POL-05 |
 | Every request-time loop, regex, script, buffer, map and cache has a bound: time, memory, size or entry count. Scripts get a hard CPU and memory limit, and a fresh state per request | POL-08, POL-09, POL-13, AUTH-04, SRV-08, SUP-02 |
 | File paths from bundles are resolved inside the bundle directory, and symlinks out of it are rejected | CLI-06, POL-17 |
-| Secrets, API keys and tokens never appear in logs, error messages or responses. Redact them in access logs | SYS-01, SRV-04 |
+| Secrets, API keys and tokens never appear in logs, error messages or responses. Logs are written from fixed schemas (slog-schema structs), never by dumping requests, headers or query strings | SYS-01, SRV-04 |
 | Errors returned to callers are generic. Details go to server logs | SRV-04 |
 
 ### Deploy and operations

@@ -894,7 +894,8 @@ func srvIsGatewayPathGuard(r any) bool {
 		return false
 	}
 	b, _ := json.Marshal(route["handle"])
-	return string(b) == `[{"handler":"reject_ambiguous_path"}]`
+	// The access log runs first, in the same route, so it logs rejected requests.
+	return string(b) == `[{"handler":"access_log"},{"handler":"reject_ambiguous_path"}]`
 }
 
 func srvIsGatewayNotFound(r any) bool {

@@ -184,6 +184,23 @@ gcloud compute ssl-certificates describe caddygee-cert \
   --format='value(managed.status,managed.domainStatus)'
 ```
 
+### Access log
+
+Every request writes one JSON line to stdout, with `"msg":"handled request"` and `"logger":"http.log.access"`. It replaces Caddy's own access log, which recorded every request header and the full query string, and with them every API key, bearer token and debug token clients sent.
+
+The line has only these fields, so no credential can reach it unless a field is added for it:
+
+| Field | Value |
+|---|---|
+| `method`, `host`, `path`, `proto` | The request line. `path` excludes the query string |
+| `status`, `size`, `duration` | The response status, body size in bytes, and time taken in nanoseconds |
+| `remote_ip`, `client_ip` | The connecting address, and the client address Caddy derives from `trusted_proxies` |
+| `user_agent` | The `User-Agent` header |
+| `project` | The project that owns the route, when a tenant route handled it |
+| `error` | The handler error, if any |
+
+The schema is the `accessLogEntry` struct in `modules/apigeecompat/access_log.go`, logged with [slog-schema](https://github.com/silvercory/slog-schema). Don't add a field for a header, query parameter or body.
+
 ## DNS
 
 The load balancer IP is output by Terraform as `load_balancer_ip`. Create a DNS A record pointing your domain to this IP. It is managed outside Terraform.

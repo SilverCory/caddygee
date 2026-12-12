@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | anyone with read access to the gateway's logs (Cloud Logging viewers, log sinks, support tooling) |
 | CWE | CWE-532 Insertion of Sensitive Information into Log File |
-| Status | Open |
+| Status | Fixed on release (Caddy's access log replaced by a fixed slog-schema record with no headers or query string) |
 
 ## Summary
 The merged config turns on Caddy's access log for every request on the public listener. Caddy redacts only `Authorization`, `Cookie`, `Set-Cookie` and `Proxy-Authorization`, so the API key header that `verify_api_key` reads (`X-Api-Key` or similar), API keys sent as query parameters, and debug tokens (`X-Apigee-Debug` header or `?_debug=`) are all written to stdout in plaintext. Firestore deliberately stores only SHA-256 hashes of keys, and #11 keeps keys in Secret Manager "so keys never appear in logs", but the gateway logs every working key on first use.

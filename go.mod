@@ -11,6 +11,7 @@ require (
 	github.com/caddyserver/caddy/v2 v2.11.9
 	github.com/dop251/goja v0.0.0-20261013122152-245c54f48cfc
 	github.com/go-jose/go-jose/v4 v4.1.9
+	github.com/silvercory/slog-schema v0.0.3
 	github.com/spf13/cobra v1.10.2
 	go.uber.org/zap v1.28.0
 	golang.org/x/oauth2 v0.37.0

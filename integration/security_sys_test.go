@@ -563,7 +563,6 @@ func sysCheckNoSecret(t *testing.T, where, s string) {
 // TestSecurity_SYS01_AccessLogRedactsCredentials checks that API keys and debug
 // tokens sent by clients never appear in Caddy's log output.
 func TestSecurity_SYS01_AccessLogRedactsCredentials(t *testing.T) {
-	securitytest.Open(t, "SYS-01")
 	gw, _ := sysStartGateway(t, false)
 	rec := &sysRecorder{}
 	sysMustDeploy(t, gw, "tenant-a", "orders", sysFragment(t, "tenant-a-orders.caddyfile", rec.upstream(t, "A")))

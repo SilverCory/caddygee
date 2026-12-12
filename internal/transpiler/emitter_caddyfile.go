@@ -65,11 +65,8 @@ func ValidFirestoreDatabaseID(id string) bool { return validDatabaseID.MatchStri
 // reject_ambiguous_path is ordered before every other directive, so tenant
 // routes only ever see a path that routing, policies and upstreams agree on.
 const cloudRunServerDirectives = `
+	access_log
 	reject_ambiguous_path
-	log {
-		output stdout
-		format json
-	}
 	handle /health {
 		respond 200
 	}
