@@ -13,7 +13,6 @@ import (
 	"testing"
 	"time"
 
-	"caddygee/internal/securitytest"
 	"caddygee/modules/apigeecompat"
 )
 
@@ -67,7 +66,6 @@ func supServeVerifyJWT(t *testing.T, v *apigeecompat.VerifyJWT, token string) (t
 }
 
 func TestSecurity_SUP02_EmbeddedPrivateJWKDoesNotCostCPU(t *testing.T) {
-	securitytest.Open(t, "SUP-02")
 
 	k, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {

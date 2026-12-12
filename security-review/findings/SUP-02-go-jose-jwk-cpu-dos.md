@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | unauthenticated internet client |
 | CWE | CWE-1395 Dependency on Vulnerable Third-Party Component |
-| Status | Open |
+| Status | Fixed on release (go-jose v4.1.9) |
 
 ## Summary
 `github.com/go-jose/go-jose/v4` v4.1.5 is affected by GO-2026-6810 (GHSA-mgcc-cww5-fp2q), fixed in v4.1.6. `jwt.ParseSigned` parses an embedded `jwk` header, including private RSA parameters, and runs `rsa.PrivateKey.Validate` on unbounded sizes before any signature check. Any client can send a crafted bearer token to any `verify_jwt` route and make each request cost tens of milliseconds of CPU.

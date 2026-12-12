@@ -9,7 +9,7 @@
 | Affects | master (and every branch, which share the workflows) |
 | Attacker | n/a (process gap); anyone whose change gets merged to master |
 | CWE | CWE-1357 Reliance on Insufficiently Trustworthy Component |
-| Status | Open |
+| Status | Fixed on release (release runs the CI workflow first, and releases are serialised) |
 
 ## Summary
 `release.yml` and `ci.yml` are independent workflows that both start on a push to master. The `docker` job only `needs: tag` and never waits for `go vet`, `go test`, the integration suite, or the security tests now being added. A commit that fails CI, including one that reintroduces a fixed security finding, is still tagged and pushed to GHCR as `latest`. With no `concurrency:` group either, two merges close together race, and the older build can finish last and overwrite `latest`.

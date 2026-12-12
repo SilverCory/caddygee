@@ -5,6 +5,8 @@ on:
     branches: ["**"]
     tags-ignore: ["**"]
   pull_request:
+  # The release workflow runs CI on the commit it is about to publish.
+  workflow_call:
   schedule:
     # Weekly, so newly published vulnerabilities and fuzz finds surface
     # without a code change.
@@ -14,7 +16,9 @@ permissions:
   contents: read
 
 concurrency:
-  group: ci-${{ github.ref }}
+  # github.workflow is "Release" when called from it, so the release's run
+  # never cancels, or is cancelled by, the ordinary CI run on the same push.
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:
@@ -68,9 +72,6 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
-    # Reachable vulnerabilities are known and tracked as SUP-03. Remove this
-    # once the dependencies and toolchain are upgraded, so new ones block.
-    continue-on-error: true
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -79,10 +80,10 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      # Fails on any reachable vulnerability not justified in
+      # .github/govulncheck-exceptions.
       - name: govulncheck
-        run: |
-          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 ./...
-          go run golang.org/x/vuln/cmd/govulncheck@v1.11.0 -tags integration ./...
+        run: .github/scripts/govulncheck.sh
 
   fuzz:
     name: Fuzz ${{ matrix.target }}

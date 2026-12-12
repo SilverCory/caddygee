@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | unauthenticated internet client (DoS); malicious upstream or tenant (some items) |
 | CWE | CWE-1395 Dependency on Vulnerable Third-Party Component |
-| Status | Open |
+| Status | Fixed on release (toolchain go1.26.12, Caddy 2.11.9 and patched modules; govulncheck blocks CI, with go-jose v3 justified in .github/govulncheck-exceptions) |
 
 ## Summary
 `govulncheck ./...` (and with `-tags integration`, which gives the same set) reports 13 reachable vulnerabilities across 5 modules plus the standard library. Most are DoS-class bugs in the HTTP path the gateway serves. Nothing in CI runs `govulncheck`, and `go.mod` pins only `go 1.26.0`, so CI tests on the oldest 1.26 patch while the image floats on `golang:1.26-alpine`.

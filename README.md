@@ -314,7 +314,7 @@ make cloud-build    # submits to Cloud Build (requires PROJECT_ID=...)
 
 The Docker image is a multi-stage build that produces all three binaries. The entrypoint fetches GCS fragments on cold start, merges them into a Caddyfile, and starts Caddy. The deploy server runs alongside, handling hot-reload requests.
 
-Images are also published automatically to `ghcr.io/silvercory/caddygee` on every push to `master` — see [Releases](https://github.com/SilverCory/caddygee/releases).
+Each push to `master` runs the full CI suite, including the security tests. Only if it passes is the commit tagged and the image published to `ghcr.io/silvercory/caddygee`, under its version (`0.10.0`, `0.10`, `0`). There is no `latest` tag: deploy by version or digest. Each image carries an SBOM and a signed build attestation, which `gh attestation verify oci://ghcr.io/silvercory/caddygee:<version> --owner SilverCory` checks. See [Releases](https://github.com/SilverCory/caddygee/releases).
 
 ## Directory Structure
 

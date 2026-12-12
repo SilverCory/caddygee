@@ -93,7 +93,7 @@ NIXPKGS_ALLOW_UNFREE=1 nix-shell -p terraform --impure --run \
 |----------|-------------|
 | `project_id` | GCP project to deploy into |
 | `region` | GCP region (e.g. `europe-west2`) |
-| `image` | Docker image to run (e.g. `ghcr.io/silvercory/caddygee:latest`) |
+| `image` | Docker image to run, by version or digest (e.g. `ghcr.io/silvercory/caddygee:0.10.0`). There is no `latest` tag |
 | `domain` | Public domain for the load balancer and `CADDYGEE_AUDIENCE` |
 | `environment_name` | Value of `ENVIRONMENT_NAME` injected into the container |
 

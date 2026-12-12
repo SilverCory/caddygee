@@ -87,7 +87,6 @@ func supSteps(job map[string]any) []map[string]any {
 var supSHARef = regexp.MustCompile(`^[^@\s]+@[0-9a-f]{40}$`)
 
 func TestSecurity_SUP04_ActionsPinnedToCommitSHA(t *testing.T) {
-	securitytest.Open(t, "SUP-04")
 	for _, w := range supWorkflows(t) {
 		for jobName, job := range supJobs(w) {
 			if uses, ok := job["uses"].(string); ok && !strings.HasPrefix(uses, "./") && !supSHARef.MatchString(uses) {
@@ -138,7 +137,6 @@ func supCheckPerms(t *testing.T, where string, perms any, allowWrite func(scope 
 }
 
 func TestSecurity_SUP04_WorkflowAndJobPermissionsLeastPrivilege(t *testing.T) {
-	securitytest.Open(t, "SUP-04")
 	for _, w := range supWorkflows(t) {
 		// Workflow level: write scopes would leak into every job.
 		supCheckPerms(t, w.path+" (workflow level)", w.doc["permissions"], func(string) bool { return false })
@@ -202,7 +200,6 @@ func TestSecurity_SUP04_NoUntrustedExpressionsInRunScripts(t *testing.T) {
 }
 
 func TestSecurity_SUP04_ImagePublishedWithProvenanceAndSBOM(t *testing.T) {
-	securitytest.Open(t, "SUP-04")
 	found := false
 	for _, w := range supWorkflows(t) {
 		for name, job := range supJobs(w) {
@@ -410,7 +407,6 @@ func supVersionLess(a, b string) bool {
 }
 
 func TestSecurity_SUP03_GoModToolchainAtLeastPatched(t *testing.T) {
-	securitytest.Open(t, "SUP-03")
 	m := regexp.MustCompile(`(?m)^toolchain\s+go(\S+)`).FindStringSubmatch(supRead(t, "go.mod"))
 	if m == nil {
 		t.Fatalf("go.mod has no toolchain line; CI's setup-go installs the bare `go` version, which lacks stdlib security fixes (want >= go%s)", supMinToolchain)
@@ -421,7 +417,6 @@ func TestSecurity_SUP03_GoModToolchainAtLeastPatched(t *testing.T) {
 }
 
 func TestSecurity_SUP03_DependenciesAtLeastFixedVersions(t *testing.T) {
-	securitytest.Open(t, "SUP-03")
 	minimums := map[string]string{
 		"github.com/go-jose/go-jose/v4":   "v4.1.6",  // GO-2026-6810
 		"golang.org/x/net":                "v0.64.0", // GO-2026-7051, GO-2026-7052
@@ -528,7 +523,6 @@ func supNeeds(job map[string]any) []string {
 }
 
 func TestSecurity_SUP09_ReleaseGatedOnTestsAndSerialised(t *testing.T) {
-	securitytest.Open(t, "SUP-09")
 	for _, w := range supWorkflows(t) {
 		jobs := supJobs(w)
 		for name, job := range jobs {

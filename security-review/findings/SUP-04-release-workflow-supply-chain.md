@@ -9,7 +9,7 @@
 | Affects | master (and every branch, which share the workflows) |
 | Attacker | compromised upstream action or maintainer account; anyone who can get a commit merged to master |
 | CWE | CWE-829 Inclusion of Functionality from Untrusted Control Sphere |
-| Status | Open |
+| Status | Fixed on release (actions pinned by SHA with Dependabot; least-privilege permissions; provenance, SBOM and signed attestation; no latest tag) |
 
 ## Summary
 `release.yml` grants `contents: write` and `packages: write` at workflow level, so every job gets them, including jobs that run third-party actions pinned only by mutable tags. Every push to master auto-tags, then builds and pushes `ghcr.io/<repo>:latest` with no signature, SBOM or explicit provenance. The deployment docs point Cloud Run at `:latest`. One compromised action tag, or one merged commit, reaches production with nothing to check it against.
