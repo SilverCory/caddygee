@@ -200,8 +200,11 @@ The condition is the arguments to `when`. The transpiler writes it as one quoted
 **Apigee equivalent:** `AssignMessage` policy
 **Tests:** `assign_message_test.go`
 
-Manipulates request or response headers and body. Header values support
-`{flowvar.X}` substitution against the current flow state.
+Manipulates request or response headers and body. Header and body values
+support `{flowvar.X}` and bare `{X}` substitution against the current flow
+state. Substitution is a single pass: a substituted value is inserted literally
+and never expanded again, so client data copied into a flow variable can't name
+another variable.
 
 ```caddyfile
 assign_message {
