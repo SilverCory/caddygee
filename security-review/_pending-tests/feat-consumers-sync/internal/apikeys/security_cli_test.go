@@ -28,18 +28,20 @@ func cliAPI(name, basePath, consumer string, readers ...string) API {
 }
 
 func cliSync(e *env, apis []API, opts Options) (string, error) {
+	if opts.Owner == "" {
+		opts.Owner = "proj-default"
+	}
 	var out bytes.Buffer
 	err := Sync(context.Background(), e.store, e.secrets, apis, opts, &out)
 	return out.String(), err
 }
 
 func TestSecurity_CLI01_PruneKeepsOtherPipelinesConsumers(t *testing.T) {
-	securitytest.Open(t, "CLI-01")
 	e := newEnv()
-	if out, err := cliSync(e, []API{cliAPI("payments", "/payments", "web", "serviceAccount:b@b.iam.gserviceaccount.com")}, Options{Prune: true}); err != nil {
+	if out, err := cliSync(e, []API{cliAPI("payments", "/payments", "web", "serviceAccount:b@b.iam.gserviceaccount.com")}, Options{Prune: true, Owner: "proj-payments"}); err != nil {
 		t.Fatalf("tenant B sync: %v\n%s", err, out)
 	}
-	out, _ := cliSync(e, []API{cliAPI("orders", "/orders", "web", "serviceAccount:a@a.iam.gserviceaccount.com")}, Options{Prune: true})
+	out, _ := cliSync(e, []API{cliAPI("orders", "/orders", "web", "serviceAccount:a@a.iam.gserviceaccount.com")}, Options{Prune: true, Owner: "proj-orders"})
 	if _, ok := e.store.apps["payments_web"]; !ok {
 		t.Errorf("another pipeline's --prune deleted app payments_web it never created:\n%s", out)
 	}
@@ -52,14 +54,13 @@ func TestSecurity_CLI01_PruneKeepsOtherPipelinesConsumers(t *testing.T) {
 }
 
 func TestSecurity_CLI02_CollidingConsumerCannotTakeOverSecretReaders(t *testing.T) {
-	securitytest.Open(t, "CLI-02")
 	e := newEnv()
 	owner := "serviceAccount:b@b.iam.gserviceaccount.com"
-	if out, err := cliSync(e, []API{cliAPI("payments", "/payments", "web", owner)}, Options{}); err != nil {
+	if out, err := cliSync(e, []API{cliAPI("payments", "/payments", "web", owner)}, Options{Owner: "proj-victim"}); err != nil {
 		t.Fatalf("owner sync: %v\n%s", err, out)
 	}
 	keyB := e.secrets.latest("apikey_payments_web")
-	out, _ := cliSync(e, []API{cliAPI("payments", "/a-payments", "web", "user:attacker@example.com")}, Options{})
+	out, _ := cliSync(e, []API{cliAPI("payments", "/a-payments", "web", "user:attacker@example.com")}, Options{Owner: "proj-attacker"})
 	s := e.secrets.secrets["apikey_payments_web"]
 	if e.secrets.latest("apikey_payments_web") == keyB && !slices.Equal(s.readers, []string{owner}) {
 		t.Errorf("a second consumers file with the same <api>/<consumer> replaced the readers of the owner's live key with %v:\n%s", s.readers, out)
@@ -74,7 +75,7 @@ func TestSecurity_CLI02_UnlabelledSecretIsNotAdopted(t *testing.T) {
 	e := newEnv()
 	// A secret that sync did not create, with the ID sync would use.
 	e.secrets.secrets["apikey_payments_web"] = &fakeSecret{versions: []string{"unrelated-credential"}, readers: []string{"group:ops@example.com"}}
-	out, err := cliSync(e, []API{cliAPI("payments", "/payments", "web", "user:attacker@example.com")}, Options{})
+	out, err := cliSync(e, []API{cliAPI("payments", "/payments", "web", "user:attacker@example.com")}, Options{Owner: "proj-attacker"})
 	s := e.secrets.secrets["apikey_payments_web"]
 	if err == nil || !slices.Equal(s.readers, []string{"group:ops@example.com"}) || len(s.versions) != 1 {
 		t.Errorf("sync adopted a secret it didn't create: err=%v readers=%v versions=%d (old versions now readable by the new readers)\n%s", err, s.readers, len(s.versions), out)
@@ -121,7 +122,7 @@ func TestSecurity_CLI04_FailedRotationLeavesNoUntrackedKey(t *testing.T) {
 	st := &cliFailingStore{fakeStore: e.store}
 	var out bytes.Buffer
 	run := func(rot int64) error {
-		return Sync(context.Background(), st, e.secrets, olaAPI(bff(rot, true)), Options{}, &out)
+		return Sync(context.Background(), st, e.secrets, olaAPI(bff(rot, true)), Options{Owner: "proj-default"}, &out)
 	}
 	if err := run(1); err != nil {
 		t.Fatal(err)

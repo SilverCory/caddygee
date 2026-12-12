@@ -9,7 +9,7 @@
 | Affects | #11 |
 | Attacker | Any second pipeline or tenant running `consumers sync --prune` against the gateway's Firestore project (no malice needed) |
 | CWE | CWE-284 Improper Access Control |
-| Status | Open |
+| Status | Fixed on feat/consumers-sync (prune only removes the owner project's documents) |
 
 ## Summary
 Sync's prune set is "every document in the project with `managed_by: caddygee-cli consumers`", not "every document this run's `--dir` owns". Any run with `--prune` from a repo that holds only some of the gateway's proxies deletes every other repo's managed apps, their `api_keys` entries, their Secret Manager secrets (irreversibly), and their products. On a gateway shared by tenants, one tenant's pipeline wipes every other tenant's consumer keys.

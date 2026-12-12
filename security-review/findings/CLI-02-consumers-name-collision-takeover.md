@@ -37,3 +37,6 @@ Cross-tenant read of a live API key, and arbitrary widening or narrowing of whic
 
 ## Recommendation
 Same owner scoping as CLI-01: record an owner on products, apps and secrets (label) and refuse to touch documents or secrets with a different owner, or namespace IDs by owner. Require the `managed-by` label (and owner) on an existing secret before adopting it. For unmanaged products, refuse takeover unless a flag is passed, and report the old and new `base_paths`. Regression tests: a second owner syncing the same `<api>/<consumer>` must fail without changing readers; adopting an unlabelled secret must fail.
+
+## Progress
+Partly fixed on feat/consumers-sync: products and apps record an owner project, and sync refuses to change one owned by another project, so a colliding consumers file from another project no longer replaces the secret's readers. Still open: `Exists` doesn't check the secret's `managed-by` label, so a hand-made `apikey_*` secret is adopted (`TestSecurity_CLI02_UnlabelledSecretIsNotAdopted`).
