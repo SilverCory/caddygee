@@ -231,8 +231,8 @@ func sysReq(method, target string, headers ...string) string {
 // /health, the only route allowed to answer 200 without reaching a tenant.
 type sysClientAttack struct {
 	name       string
-	open       string   // finding ID while the row is expected to fail
-	firestore  bool     // needs the emulator (uses tenant keys)
+	open       string // finding ID while the row is expected to fail
+	firestore  bool   // needs the emulator (uses tenant keys)
 	raw        func(keys map[string]string) string
 	allow      []string // tenants the request may reach
 	mustReach  string   // tenant the request must reach
@@ -253,7 +253,9 @@ func sysWithKey(method, target, tenant string, h ...string) func(map[string]stri
 	}
 }
 
-func sysRawReq(s string) func(map[string]string) string { return func(map[string]string) string { return s } }
+func sysRawReq(s string) func(map[string]string) string {
+	return func(map[string]string) string { return s }
+}
 
 var sysClientAttacks = []sysClientAttack{
 	// Baseline: each tenant's own routes work.

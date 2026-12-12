@@ -27,8 +27,8 @@ func writeJSBundle(t *testing.T, resourceURL string) (bundleDir, outside string)
   <RouteRules><RouteRule name="default"><TargetEndpoint>default</TargetEndpoint></RouteRule></RouteRules>
 </ProxyEndpoint>`,
 		"b/apiproxy/targets/default.xml": `<TargetEndpoint name="default"><HTTPTargetConnection><URL>https://example.com</URL></HTTPTargetConnection></TargetEndpoint>`,
-		"b/apiproxy/policies/JS-1.xml":    `<Javascript name="JS-1"><ResourceURL>` + resourceURL + `</ResourceURL></Javascript>`,
-		"b/apiproxy/resources/jsc/ok.js":  "var ok = 1;\n",
+		"b/apiproxy/policies/JS-1.xml":   `<Javascript name="JS-1"><ResourceURL>` + resourceURL + `</ResourceURL></Javascript>`,
+		"b/apiproxy/resources/jsc/ok.js": "var ok = 1;\n",
 	}
 	for p, body := range files {
 		full := filepath.Join(root, p)
