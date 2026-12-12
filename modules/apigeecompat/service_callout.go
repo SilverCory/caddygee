@@ -67,6 +67,11 @@ func (s *ServiceCallout) Provision(ctx caddy.Context) error {
 			return fmt.Errorf("service_callout: target_url must use http:// or https:// scheme, got %q", s.TargetURL)
 		}
 	}
+	if s.Audience != "" {
+		if err := checkAudienceBinding(s.TargetURL, s.Audience); err != nil {
+			return fmt.Errorf("service_callout: %w", err)
+		}
+	}
 	if s.Method == "" {
 		s.Method = http.MethodGet
 	}

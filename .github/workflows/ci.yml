@@ -151,6 +151,12 @@ jobs:
           docker logs firestore
           exit 1
 
+      # Unit tests that need Firestore skip in the test job.
+      - name: Firestore-backed unit tests
+        env:
+          FIRESTORE_EMULATOR_HOST: 127.0.0.1:8681
+        run: go test -race -count=1 ./cmd/... ./modules/... ./internal/...
+
       - name: integration tests
         env:
           FIRESTORE_EMULATOR_HOST: 127.0.0.1:8681

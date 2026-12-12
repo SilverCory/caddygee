@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | tenant with deploy rights; also accidental collision between tenants |
 | CWE | CWE-639 Authorization Bypass Through User-Controlled Key |
-| Status | Open |
+| Status | Fixed on security/fixes (maps stored per project; collection not settable; gateway flow variables protected) |
 
 ## Summary
 Live KVM reads `Collection(k.Collection).Doc(k.MapName)` with the gateway's shared Firestore client. Both values come from the fragment unchanged, with no tenant prefix. Two tenants whose bundles use the same `mapIdentifier` (e.g. `config` or `secrets`) read the same document, and a malicious tenant can name any other tenant's map, or any other collection (`apps`, `api_products`, `debug_blocklist`), and load every string field into its own flow state.

@@ -133,7 +133,8 @@ func sysNewTenants(t *testing.T, firestore bool, extraEnv ...string) *sysTenants
 	sysMustDeploy(t, gw, "tenant-a", "admin", sysFragment(t, "tenant-c-orders-admin.caddyfile", st.rec.upstream(t, "C")))
 	if firestore {
 		for tenant, base := range map[string]string{"A": "/orders", "B": "/payments", "C": "/orders/admin"} {
-			st.keys[tenant] = sysSeedKey(t, project, "sys-"+strings.ToLower(tenant), base)
+			owner := map[string]string{"A": "tenant-a", "B": "tenant-b", "C": "tenant-a"}[tenant]
+			st.keys[tenant] = sysSeedKey(t, project, owner, "sys-"+strings.ToLower(tenant), base)
 		}
 	}
 	st.keys["DEBUG"] = gw.IssueDebugToken()
@@ -185,12 +186,12 @@ func sysFSPut(t *testing.T, project, collection, id string, fields map[string]an
 
 // sysSeedKey creates a product covering basePath, an approved app on it and
 // an enabled key, and returns the raw key.
-func sysSeedKey(t *testing.T, project, name, basePath string) string {
+func sysSeedKey(t *testing.T, project, owner, name, basePath string) string {
 	t.Helper()
 	key := "KEY-" + strings.ToUpper(name) + "-" + sysRandHex(8)
 	sum := sha256.Sum256([]byte(key))
-	sysFSPut(t, project, "api_products", name+"-product", map[string]any{"name": name + "-product", "base_paths": []string{basePath}})
-	sysFSPut(t, project, "apps", name+"-app", map[string]any{"name": name + "-app", "developer_id": name + "-dev", "status": "approved", "product_ids": []string{name + "-product"}})
+	sysFSPut(t, project, "api_products", name+"-product", map[string]any{"name": name + "-product", "base_paths": []string{basePath}, "project": owner})
+	sysFSPut(t, project, "apps", name+"-app", map[string]any{"name": name + "-app", "developer_id": name + "-dev", "status": "approved", "product_ids": []string{name + "-product"}, "project": owner})
 	sysFSPut(t, project, "api_keys", hex.EncodeToString(sum[:]), map[string]any{"app_id": name + "-app", "enabled": true})
 	return key
 }
@@ -445,7 +446,7 @@ var sysTenantAttacks = []sysTenantAttack{
 	{name: "matcher name squatting", open: "SRV-06", deployFirst: true, fragment: "@evil-matcher-squat.caddyfile"},
 	{name: "import of a server file", fragment: "\timport /etc/passwd\n"},
 	{name: "adapt-time environment variable", fragment: "\t{$DEBUG_SIGNING_KEY}\n"},
-	{name: "gateway ID token sent to attacker", open: "POL-02", probe: sysGET("/evil/cb/x"),
+	{name: "gateway ID token sent to attacker", probe: sysGET("/evil/cb/x"),
 		fragment: "\troute /evil/cb/* {\n\t\tflow_state\n\t\tservice_callout {\n\t\t\ttarget_url UPSTREAM/cb\n\t\t\taudience https://payments-backend.example\n\t\t\tresponse_var cb\n\t\t}\n\t\trespond \"ok\"\n\t}\n"},
 }
 

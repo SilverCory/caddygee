@@ -578,7 +578,7 @@ func parseConditionalCaddyfile(h httpcaddyfile.Helper) (caddyhttp.MiddlewareHand
 				c.Inner = json.RawMessage(obj)
 			case "quota":
 				var allow, interval int
-				var identifierRef string
+				var identifierRef, policyName string
 				for h.NextBlock(1) {
 					switch h.Val() {
 					case "allow":
@@ -593,11 +593,18 @@ func parseConditionalCaddyfile(h httpcaddyfile.Helper) (caddyhttp.MiddlewareHand
 						if h.NextArg() {
 							identifierRef = h.Val()
 						}
+					case "policy_name":
+						if h.NextArg() {
+							policyName = h.Val()
+						}
 					}
 				}
 				obj := fmt.Sprintf(`{"handler":"quota","allow":%d,"interval":%d`, allow, interval)
 				if identifierRef != "" {
 					obj += fmt.Sprintf(`,"identifier_ref":%s`, jsonString(identifierRef))
+				}
+				if policyName != "" {
+					obj += fmt.Sprintf(`,"policy_name":%s`, jsonString(policyName))
 				}
 				obj += `}`
 				c.Inner = json.RawMessage(obj)

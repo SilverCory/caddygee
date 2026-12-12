@@ -5,9 +5,11 @@ import (
 	"crypto/rand"
 	"encoding/base32"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
+	"regexp"
 	"strings"
 	"time"
 
@@ -183,6 +185,7 @@ type appDoc struct {
 	ConsumerKey string    `firestore:"consumer_key" json:"consumer_key"` // sha256 hash (audit)
 	Status      string    `firestore:"status" json:"status"`
 	ProductIDs  []string  `firestore:"product_ids" json:"product_ids"`
+	Project     string    `firestore:"project" json:"project"`
 	CreatedBy   string    `firestore:"created_by" json:"created_by"`
 	CreatedAt   time.Time `firestore:"created_at" json:"created_at"`
 }
@@ -205,6 +208,7 @@ func (s *deployServer) handleApps(w http.ResponseWriter, r *http.Request) {
 		Name        string   `json:"name"`
 		DeveloperID string   `json:"developer_id"`
 		ProductIDs  []string `json:"product_ids"`
+		Project     string   `json:"project"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON body", http.StatusBadRequest)
@@ -213,6 +217,17 @@ func (s *deployServer) handleApps(w http.ResponseWriter, r *http.Request) {
 	if req.Name == "" || req.DeveloperID == "" {
 		http.Error(w, "name and developer_id are required", http.StatusBadRequest)
 		return
+	}
+	project, err := ownerProject(email, req.Project)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	for _, id := range req.ProductIDs {
+		if err := s.requireProductOf(r.Context(), id, project); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 	}
 
 	// Generate a raw API key (32 random bytes encoded as base32).
@@ -245,6 +260,7 @@ func (s *deployServer) handleApps(w http.ResponseWriter, r *http.Request) {
 		ConsumerKey: keyHash,
 		Status:      "approved",
 		ProductIDs:  req.ProductIDs,
+		Project:     project,
 		CreatedBy:   email,
 		CreatedAt:   time.Now().UTC(),
 	}
@@ -389,6 +405,7 @@ type productDoc struct {
 	QuotaInterval int64     `firestore:"quota_interval" json:"quota_interval"`
 	QuotaTimeUnit string    `firestore:"quota_timeunit" json:"quota_timeunit"`
 	BasePaths     []string  `firestore:"base_paths" json:"base_paths"`
+	Project       string    `firestore:"project" json:"project"`
 	CreatedBy     string    `firestore:"created_by" json:"created_by"`
 	CreatedAt     time.Time `firestore:"created_at" json:"created_at"`
 }
@@ -414,6 +431,7 @@ func (s *deployServer) handleProducts(w http.ResponseWriter, r *http.Request) {
 		QuotaInterval int64    `json:"quota_interval"`
 		QuotaTimeUnit string   `json:"quota_timeunit"`
 		BasePaths     []string `json:"base_paths"`
+		Project       string   `json:"project"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON body", http.StatusBadRequest)
@@ -424,7 +442,18 @@ func (s *deployServer) handleProducts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	project, err := ownerProject(email, req.Project)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	productID := slugID(req.Name)
+	if existing, err := s.fsClient.Collection("api_products").Doc(productID).Get(r.Context()); err == nil {
+		if p, _ := existing.Data()["project"].(string); p != project {
+			http.Error(w, "a product with that name belongs to another project", http.StatusConflict)
+			return
+		}
+	}
 	doc := productDoc{
 		Name:          req.Name,
 		DisplayName:   req.DisplayName,
@@ -432,6 +461,7 @@ func (s *deployServer) handleProducts(w http.ResponseWriter, r *http.Request) {
 		QuotaInterval: req.QuotaInterval,
 		QuotaTimeUnit: req.QuotaTimeUnit,
 		BasePaths:     req.BasePaths,
+		Project:       project,
 		CreatedBy:     email,
 		CreatedAt:     time.Now().UTC(),
 	}
@@ -600,4 +630,35 @@ func slugID(s string) string {
 		return generateID()
 	}
 	return result
+}
+
+// ownerProject is the project a product or app belongs to: the caller's own
+// project when the caller is a service account, which can't name another, or
+// the project an operator names when calling as a user.
+func ownerProject(callerEmail, requested string) (string, error) {
+	if p := extractProjectFromEmail(callerEmail); p != "" {
+		if requested != "" && requested != p {
+			return "", fmt.Errorf("a service account can only manage its own project %q", p)
+		}
+		return p, nil
+	}
+	if !projectIDRE.MatchString(requested) {
+		return "", errors.New("project is required: the GCP project whose routes this belongs to")
+	}
+	return requested, nil
+}
+
+var projectIDRE = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
+
+// requireProductOf checks that a product exists and belongs to project, so
+// an app can't be given access to another project's routes.
+func (s *deployServer) requireProductOf(ctx context.Context, productID, project string) error {
+	snap, err := s.fsClient.Collection("api_products").Doc(productID).Get(ctx)
+	if err != nil {
+		return fmt.Errorf("product %q not found", productID)
+	}
+	if p, _ := snap.Data()["project"].(string); p != project {
+		return fmt.Errorf("product %q belongs to another project", productID)
+	}
+	return nil
 }

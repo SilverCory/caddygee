@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | tenant with deploy rights, or bundle author |
 | CWE | CWE-522 Insufficiently Protected Credentials |
-| Status | Open |
+| Status | Fixed on security/fixes (audience bound to the destination host over HTTPS; each audience owned by one project) |
 
 ## Summary
 `audience` is a free string in a tenant's fragment and is not tied to the destination. `service_callout` mints a Google ID token for that audience with the gateway's service account and attaches it to a request to `target_url`, which can be any host. A tenant can set `audience` to another tenant's private Cloud Run URL (or the gateway's own `/deploy` audience) and `target_url` to a server it controls, and receive a token that authenticates as the gateway to that service. `google_auth` + `reverse_proxy` does the same.

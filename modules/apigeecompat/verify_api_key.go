@@ -81,6 +81,9 @@ type appDoc struct {
 	DeveloperID string   `firestore:"developer_id"`
 	Status      string   `firestore:"status"`
 	ProductIDs  []string `firestore:"product_ids"`
+	// Project owns the app. On a gateway, the app's keys only work on that
+	// project's routes (see TenantVar).
+	Project string `firestore:"project"`
 }
 
 // productDoc is stored in api_products/{product_id}.
@@ -90,6 +93,8 @@ type productDoc struct {
 	QuotaInterval int64    `firestore:"quota_interval"`
 	QuotaTimeUnit string   `firestore:"quota_timeunit"`
 	BasePaths     []string `firestore:"base_paths"`
+	// Project owns the product. It only grants access on that project's routes.
+	Project string `firestore:"project"`
 }
 
 // CaddyModule returns the Caddy module metadata.
@@ -174,8 +179,19 @@ func (v *VerifyAPIKey) ServeHTTP(w http.ResponseWriter, r *http.Request, next ca
 		return v.reject(w, http.StatusUnauthorized, "InvalidAPIKey", "App is not approved")
 	}
 
+	// Keys belong to one project: they never work on another project's
+	// routes, and data with no project is rejected.
+	project := tenantProject(r)
+	if project != "" && app.Project != project {
+		debugLog(r, v.logger, "verify_api_key: rejected — app belongs to another project",
+			zap.String("policy", v.PolicyName),
+			zap.String("app_id", keyDoc.AppID),
+		)
+		return v.reject(w, http.StatusUnauthorized, "InvalidAPIKey", "API key validation failed")
+	}
+
 	// Step 3: product lookup — find first product whose base_paths cover this request.
-	product, productID, err := v.findMatchingProduct(r.Context(), app.ProductIDs, r.URL.Path)
+	product, productID, err := v.findProductFor(r.Context(), project, app.ProductIDs, r.URL.Path)
 	if err != nil {
 		v.logger.Error("verify_api_key: product Firestore lookup failed",
 			zap.String("error", err.Error()))
@@ -299,12 +315,18 @@ func (v *VerifyAPIKey) lookupProduct(ctx context.Context, productID string) (*pr
 // findMatchingProduct returns the first product in productIDs whose base_paths
 // cover requestPath, plus the matching product ID. Empty base_paths means any path.
 func (v *VerifyAPIKey) findMatchingProduct(ctx context.Context, productIDs []string, requestPath string) (*productDoc, string, error) {
+	return v.findProductFor(ctx, "", productIDs, requestPath)
+}
+
+// findProductFor is findMatchingProduct limited to products of project, when
+// project is set.
+func (v *VerifyAPIKey) findProductFor(ctx context.Context, project string, productIDs []string, requestPath string) (*productDoc, string, error) {
 	for _, id := range productIDs {
 		prod, err := v.lookupProduct(ctx, id)
 		if err != nil {
 			return nil, "", err
 		}
-		if prod == nil {
+		if prod == nil || (project != "" && prod.Project != project) {
 			continue
 		}
 		if len(prod.BasePaths) == 0 {

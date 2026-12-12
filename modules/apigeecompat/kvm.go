@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 
 	"cloud.google.com/go/firestore"
@@ -27,7 +28,7 @@ func init() {
 //
 // Live mode (when firestore is configured and MapName is set):
 // values are read from Firestore at request time with a 5-minute TTL cache.
-// Firestore collection: "kvm", document ID: <map_name>.
+// Firestore collection: "kvm", document ID: <project>__<map_name> (see kvmDocID).
 // Document fields map directly to flow variable names.
 //
 //	kvm/{map_name}  →  { "authApiBaseUrl": "auth.example.com", ... }
@@ -67,6 +68,9 @@ func (k *KVM) Provision(ctx caddy.Context) error {
 	if k.Collection == "" {
 		k.Collection = "kvm"
 	}
+	if strings.ContainsAny(k.MapName, "/\x00") || strings.HasPrefix(k.MapName, "__") {
+		return fmt.Errorf("kvm: map_name %q may not contain \"/\" or start with \"__\"", k.MapName)
+	}
 	if len(k.Entries) == 0 && k.MapName == "" {
 		k.logger.Warn("kvm: no entries and no map_name — this handler is a no-op")
 	}
@@ -100,11 +104,14 @@ func (k *KVM) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp.H
 
 	// Live Firestore overlay.
 	if k.fsClient != nil {
-		if live, err := k.fetchLive(r.Context()); err != nil {
+		if live, err := k.fetchLive(r.Context(), kvmDocID(tenantProject(r), k.MapName)); err != nil {
 			k.logger.Warn("kvm: Firestore read failed, using static values",
 				zap.String("map", k.MapName), zap.Error(err))
 		} else {
 			for key, val := range live {
+				if reservedFlowVar(key) {
+					continue
+				}
 				fs.Set(key, val)
 			}
 			debugLog(r, k.logger, "kvm: live entries applied",
@@ -121,12 +128,12 @@ func (k *KVM) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp.H
 	return next.ServeHTTP(w, r)
 }
 
-func (k *KVM) fetchLive(ctx context.Context) (map[string]string, error) {
-	if cached, ok := k.kvCache.Get(k.MapName); ok {
+func (k *KVM) fetchLive(ctx context.Context, docID string) (map[string]string, error) {
+	if cached, ok := k.kvCache.Get(docID); ok {
 		return *cached, nil
 	}
 
-	snap, err := k.fsClient.Collection(k.Collection).Doc(k.MapName).Get(ctx)
+	snap, err := k.fsClient.Collection(k.Collection).Doc(docID).Get(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -138,7 +145,7 @@ func (k *KVM) fetchLive(ctx context.Context) (map[string]string, error) {
 			result[k] = s
 		}
 	}
-	k.kvCache.Set(k.MapName, &result)
+	k.kvCache.Set(docID, &result)
 	return result, nil
 }
 
@@ -162,11 +169,6 @@ func parseKVMCaddyfile(h httpcaddyfile.Helper) (caddyhttp.MiddlewareHandler, err
 					return nil, h.ArgErr()
 				}
 				k.MapName = h.Val()
-			case "collection":
-				if !h.NextArg() {
-					return nil, h.ArgErr()
-				}
-				k.Collection = h.Val()
 			case "cache_ttl_seconds":
 				if !h.NextArg() {
 					return nil, h.ArgErr()
@@ -198,3 +200,13 @@ var _ = fmt.Sprintf
 
 // Compile-time check that firestore is used.
 var _ *firestore.Client
+
+// kvmDocID is the Firestore document holding a map. Routes deployed through
+// caddygee-server read only their own project's maps, stored as
+// <project>__<map_name>.
+func kvmDocID(project, mapName string) string {
+	if project == "" {
+		return mapName
+	}
+	return project + "__" + mapName
+}

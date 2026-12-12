@@ -380,6 +380,7 @@ func emitHandler(b *strings.Builder, h Handler, indent string) {
 				Allow         int    `json:"allow"`
 				Interval      int    `json:"interval"`
 				IdentifierRef string `json:"identifier_ref,omitempty"`
+				PolicyName    string `json:"policy_name,omitempty"`
 			}
 			if err := json.Unmarshal(v.Config, &cfg); err == nil && cfg.Allow > 0 {
 				fmt.Fprintf(b, "%s%s {\n", indent, shortName)
@@ -387,6 +388,9 @@ func emitHandler(b *strings.Builder, h Handler, indent string) {
 				fmt.Fprintf(b, "%s\tinterval %d\n", indent, cfg.Interval)
 				if cfg.IdentifierRef != "" {
 					fmt.Fprintf(b, "%s\tidentifier_ref %s\n", indent, cfg.IdentifierRef)
+				}
+				if cfg.PolicyName != "" {
+					fmt.Fprintf(b, "%s\tpolicy_name %s\n", indent, cfg.PolicyName)
 				}
 				fmt.Fprintf(b, "%s}\n", indent)
 				return

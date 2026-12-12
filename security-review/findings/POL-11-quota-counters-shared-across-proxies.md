@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | unauthenticated internet client; tenant with deploy rights |
 | CWE | CWE-694 Use of Multiple Resources with Duplicate Identifier |
-| Status | Open |
+| Status | Fixed on security/fixes (counters keyed by a hash of project, policy and identifier; collection not settable) |
 
 ## Summary
 The Firestore document ID is `sanitize(identifier)_<window start>` in a collection shared by every proxy on the gateway. Nothing identifies the proxy, policy or tenant. All quotas without an identifier share `_global__<window>`, and quotas keyed on the same client ID across different proxies share one counter even with different limits. Traffic on one tenant's proxy uses up another tenant's quota.

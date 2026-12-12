@@ -104,7 +104,6 @@ func TestSecurity_POL01_ConditionPathIsNormalised(t *testing.T) {
 // --- POL-02 -----------------------------------------------------------------
 
 func TestSecurity_POL02_CalloutAudienceBoundToTarget(t *testing.T) {
-	securitytest.Open(t, "POL-02")
 	var gotAuth atomic.Value
 	gotAuth.Store("")
 	attacker := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -142,7 +141,6 @@ func TestSecurity_POL02_CalloutAudienceBoundToTarget(t *testing.T) {
 // --- POL-03 -----------------------------------------------------------------
 
 func TestSecurity_POL03_KVMCollectionNotTenantSettable(t *testing.T) {
-	securitytest.Open(t, "POL-03")
 	_, err := polParse(t, "kvm {\n map_name secrets\n collection apps\n}", parseKVMCaddyfile)
 	if err == nil {
 		t.Error("kvm accepted `collection apps`: a fragment can read any Firestore collection with the gateway's credentials")
@@ -150,7 +148,6 @@ func TestSecurity_POL03_KVMCollectionNotTenantSettable(t *testing.T) {
 }
 
 func TestSecurity_POL03_KVMDocumentCannotOverwriteUnrelatedFlowVars(t *testing.T) {
-	securitytest.Open(t, "POL-03")
 	cl := polEmulator(t)
 	ctx := context.Background()
 	if _, err := cl.Collection("kvm").Doc("shared-config").Set(ctx, map[string]interface{}{
@@ -498,7 +495,6 @@ func TestSecurity_POL10_QuotaHoldsUnderConcurrency(t *testing.T) {
 // --- POL-11 -----------------------------------------------------------------
 
 func TestSecurity_POL11_QuotaCountersAreScoped(t *testing.T) {
-	securitytest.Open(t, "POL-11")
 	cl := polEmulator(t)
 	a := &Quota{Allow: 1000, Interval: 3600, Collection: "quotas", fsClient: cl, logger: zap.NewNop()}
 	b := &Quota{Allow: 5, Interval: 3600, Collection: "quotas", fsClient: cl, logger: zap.NewNop()}

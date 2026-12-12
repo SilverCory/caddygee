@@ -151,12 +151,12 @@ func TestMesh_ServiceCallout_WithAudience(t *testing.T) {
 		flow_state
 		service_callout {
 			target_url %s
-			audience   https://service-b.run.app
+			audience   %s
 			response_var enrichResult
 		}
 		reverse_proxy %s
 	}
-`, callout.URL, upstream.URL)
+`, callout.URL, callout.URL, upstream.URL)
 
 	gw.DeployFragment("mesh-callout", fragment)
 

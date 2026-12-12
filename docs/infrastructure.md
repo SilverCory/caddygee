@@ -50,7 +50,7 @@ Cloud Run: caddygee
 | `FIRESTORE_PROJECT_ID` | Detected from metadata server | Adds a `firestore_app` block for this project to the global options, enabling Firestore for `verify_api_key`, `quota` and `kvm`. Without it `verify_api_key` returns 503. The service account needs `roles/datastore.user` |
 | `FIRESTORE_DATABASE_ID` | `(default)` | Firestore database for `firestore_app` |
 | `CADDYGEE_ALLOWED_CALLERS` | Any service account | Comma-separated service account emails allowed to call `/deploy`. Unset, any Google service account that can mint a token for `CADDYGEE_AUDIENCE` can deploy, so set it in every real environment |
-| `CADDYGEE_PATH_OWNERS` | First project to deploy a prefix owns it | Path prefixes assigned to projects, as `project=/prefix,project=/other`. Only the assigned project can route an assigned prefix or anything under it. Set it for prefixes that matter, so no other project can claim them first |
+| `CADDYGEE_PATH_OWNERS` | First project to use a prefix or audience owns it | Path prefixes and ID token audiences assigned to projects, as `project=/prefix,project=https://service-url`. Only the assigned project can route an assigned prefix (or anything under it) or have the gateway mint tokens for an assigned audience. Set it for the prefixes and services that matter, so no other project can claim them first |
 | `CONFIG_SYNC_INTERVAL` | `30s` | How often each instance checks the bucket and reloads if fragments changed. `/deploy` reloads only the instance that serves it; this is how the rest catch up. `0` disables it |
 
 > `PORT` is injected automatically by Cloud Run and must not be set manually.
@@ -110,6 +110,37 @@ gcloud run services update caddygee \
   --project=<caddygee-project> \
   --update-env-vars=_RESTART=$(date +%s)
 ```
+
+## Migrating existing data
+
+API products, apps and KVM maps belong to the project whose routes use them, and the gateway rejects data with no project. An app or product without one stops its keys working, and a KVM map stored without a project isn't found. Before deploying a version with project scoping, run `caddygee-server migrate` against the gateway's Firestore project.
+
+1. List what needs a project. Nothing is changed:
+
+   ```bash
+   docker run --rm -e FIRESTORE_PROJECT_ID=<caddygee-project> \
+     -e GOOGLE_APPLICATION_CREDENTIALS=/adc.json \
+     -v "$HOME/.config/gcloud/application_default_credentials.json:/adc.json:ro" \
+     --entrypoint caddygee-server ghcr.io/silvercory/caddygee:<version> migrate
+   ```
+
+2. Write a mapping file naming the project that owns each product and KVM map:
+
+   ```text
+   # kind     name       project
+   product    orders     orders-project
+   kvm        config     orders-project
+   ```
+
+3. Check what it would change with `migrate --mapping /mapping` (mount the file), then apply it with `migrate --mapping /mapping --apply`.
+
+| Data | What `--apply` does |
+|---|---|
+| Product in the mapping | Sets its `project` |
+| App | Sets its `project` when all its products belong to one project; otherwise reports it |
+| KVM map in the mapping | Copies `kvm/<map>` to `kvm/<project>__<map>`, leaving the original |
+
+`migrate` exits `0` when nothing is left, `1` when something still needs a project, and `2` when it couldn't run. Products and apps created through the admin API get their project from the caller's service account, or from a `project` field when an operator calls it with a user account.
 
 ## Checking service health
 

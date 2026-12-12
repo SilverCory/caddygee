@@ -14,7 +14,8 @@
 //	CADDY_ADMIN         Caddy admin API address (default: unix//tmp/caddygee-admin.sock)
 //	CADDYGEE_PATH_OWNERS Path prefixes assigned to projects, "project=/prefix,..." (optional; unassigned prefixes go to the first project to route them)
 //
-// `caddygee-server check` reports which fragments in CONFIG_BUCKET would be
+// `caddygee-server migrate` sets the owning project on Firestore data; see
+// migrate.go. `caddygee-server check` reports which fragments in CONFIG_BUCKET would be
 // served, and why the rest wouldn't, without changing anything.
 //
 //	CADDYFILE_PATH      Path to write the merged Caddyfile (default: /etc/caddy/Caddyfile)
@@ -123,6 +124,9 @@ func main() {
 
 	if len(os.Args) > 1 && os.Args[1] == "check" {
 		os.Exit(srv.runCheck(ctx, os.Stdout))
+	}
+	if len(os.Args) > 1 && os.Args[1] == "migrate" {
+		os.Exit(runMigrate(ctx, os.Args[2:], os.Stdout))
 	}
 
 	// Initialise Firestore client when CONFIG_BUCKET is set (needed for API key

@@ -51,18 +51,25 @@ func authStartKeyGateway(t *testing.T) *authKeyEnv {
 	return &authKeyEnv{t: t, fs: fs, gw: gw}
 }
 
-// seed writes a key, an approved app and a product. basePaths nil stores a
-// product with no base_paths field.
+// seed writes a key, an approved app and a product, owned by the project that
+// deployed the test route. basePaths nil stores a product with no base_paths
+// field.
 func (e *authKeyEnv) seed(key, app, product string, basePaths []string) {
 	e.t.Helper()
+	e.seedFor(e.gw.projectID, key, app, product, basePaths)
+}
+
+// seedFor is seed for data owned by project.
+func (e *authKeyEnv) seedFor(project, key, app, product string, basePaths []string) {
+	e.t.Helper()
 	ctx := context.Background()
-	prod := map[string]any{"name": product}
+	prod := map[string]any{"name": product, "project": project}
 	if basePaths != nil {
 		prod["base_paths"] = basePaths
 	}
 	docs := map[string]map[string]any{
 		"api_keys/" + apigeecompat.HashKey(key): {"app_id": app, "enabled": true},
-		"apps/" + app:                           {"name": app, "developer_id": "dev", "status": "approved", "product_ids": []string{product}},
+		"apps/" + app:                           {"name": app, "developer_id": "dev", "status": "approved", "product_ids": []string{product}, "project": project},
 		"api_products/" + product:               prod,
 	}
 	for path, data := range docs {
@@ -94,17 +101,34 @@ func TestSecurity_KNOWN02_KeyNotMatchedOnRewrittenPath(t *testing.T) {
 	}
 }
 
+// Keys of another project, whose products have empty or / base paths, don't
+// work on this project's routes. Within one project, such a product still
+// covers that project's own routes (CLI-05).
 func TestSecurity_AUTH01_RootAndEmptyProductsDoNotCoverOtherProxies(t *testing.T) {
-	securitytest.Open(t, "AUTH-01")
 	e := authStartKeyGateway(t)
-	e.seed("auth-01-root-key", "auth-01-root-app", "auth-01-root", []string{"/"})
-	e.seed("auth-01-empty-key", "auth-01-empty-app", "auth-01-empty", nil)
-	e.seed("auth-01-emptylist-key", "auth-01-emptylist-app", "auth-01-emptylist", []string{})
+	e.seedFor("other-project", "auth-01-root-key", "auth-01-root-app", "auth-01-root", []string{"/"})
+	e.seedFor("other-project", "auth-01-empty-key", "auth-01-empty-app", "auth-01-empty", nil)
+	e.seedFor("other-project", "auth-01-emptylist-key", "auth-01-emptylist-app", "auth-01-emptylist", []string{})
+	e.seedFor("", "auth-01-unowned-key", "auth-01-unowned-app", "auth-01-unowned", []string{"/"})
 
-	for _, k := range []string{"auth-01-root-key", "auth-01-empty-key", "auth-01-emptylist-key"} {
+	for _, k := range []string{"auth-01-root-key", "auth-01-empty-key", "auth-01-emptylist-key", "auth-01-unowned-key"} {
 		if code, _ := e.status("/auth-orders/x", k); code != http.StatusUnauthorized {
-			t.Errorf("%s, whose product does not name /auth-orders, was accepted (%d): a product with empty or / base paths unlocks every proxy on the gateway", k, code)
+			t.Errorf("%s, whose product does not name /auth-orders, was accepted (%d): a product of another project, or of none, unlocks this project's routes", k, code)
 		}
+	}
+}
+
+// A key works on its own project's routes and no other's, even with a
+// product covering /.
+func TestSecurity_AUTH01_KeyOfAnotherProjectRejected(t *testing.T) {
+	e := authStartKeyGateway(t)
+	e.seedFor("other-project", "auth-01-other-key", "auth-01-other-app", "auth-01-other", []string{"/"})
+	e.seed("auth-01-own-key", "auth-01-own-app", "auth-01-own", []string{"/"})
+	if code, body := e.status("/auth-orders/x", "auth-01-other-key"); code != http.StatusUnauthorized {
+		t.Errorf("another project's key got %d on this project's route: %s", code, body)
+	}
+	if code, body := e.status("/auth-orders/x", "auth-01-own-key"); code != http.StatusOK {
+		t.Errorf("control: this project's own key got %d: %s", code, body)
 	}
 }
 

@@ -36,8 +36,8 @@ func TestPreFlowVerifyAPIKeyScopedToProxy(t *testing.T) {
 		t.Helper()
 		docs := map[string]map[string]any{
 			"api_keys/" + apigeecompat.HashKey(key): {"app_id": app, "enabled": true},
-			"apps/" + app:                           {"name": app, "developer_id": "dev", "status": "approved", "product_ids": []string{product}},
-			"api_products/" + product:               {"name": product, "base_paths": []string{basePath}},
+			"apps/" + app:                           {"name": app, "developer_id": "dev", "status": "approved", "product_ids": []string{product}, "project": "test-project"},
+			"api_products/" + product:               {"name": product, "base_paths": []string{basePath}, "project": "test-project"},
 		}
 		for path, data := range docs {
 			if _, err := fs.Doc(path).Set(ctx, data); err != nil {

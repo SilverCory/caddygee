@@ -148,3 +148,48 @@ func TestRunCheck(t *testing.T) {
 		t.Error("check changed the bucket")
 	}
 }
+
+func TestAudiences_GoogleAuthBoundToUpstream(t *testing.T) {
+	h := newSrvHarness(t)
+	frag := func(aud, upstream string) string {
+		return "route /svc/* {\n\tgoogle_auth " + aud + "\n\treverse_proxy " + upstream + "\n}"
+	}
+	if rec := h.deploy("tenant-evil", "evil", frag("https://victim.example.com", "https://attacker.example.com")); rec.Code != http.StatusBadRequest {
+		t.Errorf("google_auth for one host proxying to another: %d %s; want 400", rec.Code, rec.Body)
+	}
+	if rec := h.deploy("tenant-evil", "evil", frag("https://victim.example.com", "http://victim.example.com")); rec.Code != http.StatusBadRequest {
+		t.Errorf("google_auth token sent over plain http: %d %s; want 400", rec.Code, rec.Body)
+	}
+	if rec := h.deploy("tenant-ok", "svc", frag("https://svc.example.com", "https://svc.example.com")); rec.Code != http.StatusOK {
+		t.Errorf("google_auth bound to its own upstream: %d %s; want 200", rec.Code, rec.Body)
+	}
+}
+
+func TestAudiences_OwnedByOneProject(t *testing.T) {
+	h := newSrvHarness(t)
+	own := "route /a/* {\n\tgoogle_auth https://svc.example.com\n\treverse_proxy https://svc.example.com\n}"
+	if rec := h.deploy("tenant-a", "a", own); rec.Code != http.StatusOK {
+		t.Fatalf("first use of the audience: %d %s", rec.Code, rec.Body)
+	}
+	other := "route /b/* {\n\tgoogle_auth https://svc.example.com\n\treverse_proxy https://svc.example.com\n}"
+	if rec := h.deploy("tenant-b", "b", other); rec.Code != http.StatusConflict {
+		t.Errorf("a second project using the same audience: %d %s; want 409", rec.Code, rec.Body)
+	}
+	callout := "route /c/* {\n\tservice_callout {\n\t\ttarget_url https://svc.example.com/x\n\t\taudience https://svc.example.com\n\t}\n\trespond ok\n}"
+	if rec := h.deploy("tenant-c", "c", callout); rec.Code != http.StatusConflict {
+		t.Errorf("a callout to another project's audience: %d %s; want 409", rec.Code, rec.Body)
+	}
+}
+
+func TestAudiences_OperatorAssignment(t *testing.T) {
+	h := newSrvHarness(t)
+	owners, err := parsePathOwners("tenant-a=https://svc.example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.s.pathOwners = owners
+	frag := "route /b/* {\n\tgoogle_auth https://svc.example.com\n\treverse_proxy https://svc.example.com\n}"
+	if rec := h.deploy("tenant-b", "b", frag); rec.Code != http.StatusConflict {
+		t.Errorf("an unassigned project used an assigned audience: %d %s; want 409", rec.Code, rec.Body)
+	}
+}

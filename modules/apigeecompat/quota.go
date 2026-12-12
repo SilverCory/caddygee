@@ -2,6 +2,8 @@ package apigeecompat
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -63,6 +65,10 @@ type Quota struct {
 	// IdentifierRef is the flow variable name used as the per-key identifier.
 	// If empty or the variable resolves to "", the quota is applied globally.
 	IdentifierRef string `json:"identifier_ref,omitempty"`
+
+	// PolicyName is the Apigee policy name. With the owning project, it keeps
+	// this policy's counters apart from every other quota on the gateway.
+	PolicyName string `json:"policy_name,omitempty"`
 
 	// Collection is the Firestore collection name for quota counters (default: "quotas").
 	Collection string `json:"collection,omitempty"`
@@ -153,14 +159,14 @@ func (q *Quota) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp
 	var exceeded bool
 	var err error
 	if q.fsClient != nil {
-		exceeded, err = q.checkFirestore(r.Context(), id, limit, interval)
+		exceeded, err = q.checkFirestore(r.Context(), q.counterKey(tenantProject(r), id), limit, interval)
 		if err != nil {
 			q.logger.Error("quota: Firestore check failed, falling back to pass-through",
 				zap.Error(err))
 			return next.ServeHTTP(w, r)
 		}
 	} else {
-		exceeded = q.checkMemory(id, limit, interval)
+		exceeded = q.checkMemory(q.counterKey(tenantProject(r), id), limit, interval)
 	}
 
 	if exceeded {
@@ -188,7 +194,7 @@ func (q *Quota) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp
 func (q *Quota) checkFirestore(ctx context.Context, id string, limit, intervalSecs int) (bool, error) {
 	now := time.Now()
 	window := now.Truncate(time.Duration(intervalSecs) * time.Second)
-	docID := fmt.Sprintf("%s_%d", sanitizeDocID(id), window.Unix())
+	docID := fmt.Sprintf("%s_%d", id, window.Unix())
 	ref := q.fsClient.Collection(q.Collection).Doc(docID)
 
 	var count int64
@@ -299,11 +305,11 @@ func parseQuotaCaddyfile(h httpcaddyfile.Helper) (caddyhttp.MiddlewareHandler, e
 					return nil, h.ArgErr()
 				}
 				q.IdentifierRef = h.Val()
-			case "collection":
+			case "policy_name":
 				if !h.NextArg() {
 					return nil, h.ArgErr()
 				}
-				q.Collection = h.Val()
+				q.PolicyName = h.Val()
 			default:
 				return nil, h.Errf("unrecognised subdirective %q", h.Val())
 			}
@@ -322,3 +328,14 @@ var (
 
 // UnmarshalCaddyfile satisfies the interface.
 func (q *Quota) UnmarshalCaddyfile(d *caddyfile.Dispenser) error { return nil }
+
+// counterKey identifies one counter: the owning project, this policy and the
+// identifier. It is hashed so identifiers that differ only in characters
+// Firestore document IDs can't hold don't share a counter.
+func (q *Quota) counterKey(project, id string) string {
+	sum := sha256.Sum256([]byte(strings.Join([]string{
+		project, q.PolicyName, strconv.Itoa(q.Allow), q.LimitRef,
+		strconv.Itoa(q.Interval), q.IntervalRef, q.IdentifierRef, id,
+	}, "\x00")))
+	return hex.EncodeToString(sum[:])
+}

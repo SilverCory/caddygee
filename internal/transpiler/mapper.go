@@ -793,6 +793,7 @@ type quotaConfig struct {
 	Allow         int    `json:"allow"`
 	Interval      int    `json:"interval"` // in seconds
 	IdentifierRef string `json:"identifier_ref,omitempty"`
+	PolicyName    string `json:"policy_name,omitempty"`
 }
 
 func buildQuotaConfig(pol apigee.Policy) quotaConfig {
@@ -810,6 +811,7 @@ func buildQuotaConfig(pol apigee.Policy) quotaConfig {
 		Allow:         q.Allow.Count,
 		Interval:      intervalSecs,
 		IdentifierRef: q.Identifier.Ref,
+		PolicyName:    pol.Name,
 	}
 }
 

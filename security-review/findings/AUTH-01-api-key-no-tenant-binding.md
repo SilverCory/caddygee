@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | Anyone who can write one product, app and key into the shared Firestore database: a tenant running `consumers sync`, or any caller the `/products` and `/apps` admin API accepts |
 | CWE | CWE-863 Incorrect Authorization |
-| Status | Open |
+| Status | Fixed on security/fixes (apps and products bound to a project; a `/` product still covers its own project's routes, see CLI-05) |
 
 ## Summary
 `verify_api_key` decides whether a key is valid for a proxy only by checking whether one of the key's products has a `base_paths` entry that covers the path. Keys, apps and products carry no tenant or project, and all tenants share one Firestore database. A product with no `base_paths`, or with `/`, covers every proxy on the gateway. Anyone who can create such a product can then mint a key that passes every tenant's `VerifyAPIKey`.

@@ -47,10 +47,11 @@ func (s *deployServer) runCheck(ctx context.Context, out io.Writer) int {
 	fmt.Fprintf(out, "Checked %d fragment(s) in gs://%s (nothing was changed).\n\n", len(names), s.bucket)
 	for _, name := range names {
 		if claims, ok := plan.served[name]; ok {
-			paths := make([]string, len(claims))
-			for i, c := range claims {
-				paths[i] = c.String()
+			var paths []string
+			for _, c := range claims.paths {
+				paths = append(paths, c.String())
 			}
+			paths = append(paths, claims.audiences...)
 			fmt.Fprintf(out, "SERVED   %s  (%s)\n", name, strings.Join(paths, ", "))
 			continue
 		}

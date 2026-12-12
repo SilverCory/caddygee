@@ -32,6 +32,16 @@ When `firestore_app` is configured:
 
 ### Firestore data model
 
+On a deployed gateway, every route belongs to the project that deployed it. caddygee-server records that project in the `caddygee_project` variable for the route. Products, apps and KVM maps belong to a project too, and a route only sees its own project's data:
+
+| Data | How it is scoped |
+|---|---|
+| Apps and products | `project` field. A key works only if its app and the matching product both belong to the route's project. Data with no `project` is rejected |
+| KVM maps | Stored as `kvm/<project>__<map_name>` |
+| Quota counters | Keyed by a hash of the project, the policy and the identifier |
+
+`caddygee-server migrate` sets the project on existing data; see [Migrating existing data](infrastructure.md#migrating-existing-data). A hand-written Caddyfile run without caddygee-server has no project and sees unscoped data.
+
 **`api_keys/{sha256(key)}`** — one document per API key (key is SHA-256 hashed), pointing at its app:
 ```json
 { "app_id": "a1b2c3d4e5f60708", "enabled": true }
@@ -43,7 +53,8 @@ When `firestore_app` is configured:
     "name":         "my-app",
     "developer_id": "jane-example-com",
     "status":       "approved",
-    "product_ids":  ["my-product"]
+    "product_ids":  ["my-product"],
+    "project":      "my-project"
 }
 ```
 
@@ -52,18 +63,19 @@ When `firestore_app` is configured:
 {
     "name":           "my-product",
     "base_paths":     ["/"],
+    "project":        "my-project",
     "quota_limit":    200,
     "quota_interval": 1,
     "quota_timeunit": "minute"
 }
 ```
 
-**`quotas/{identifier}_{window_key}`** — quota counters (auto-created):
+**`quotas/{sha256(project, policy, identifier)}_{window_start}`** — quota counters (auto-created):
 ```json
 { "count": 42, "window_end": "2026-10-14T12:01:00Z" }
 ```
 
-**`kvm/{map_name}`** — KVM documents; field names must match `Get.assignTo` values from the Apigee XML:
+**`kvm/{project}__{map_name}`** — KVM documents; field names must match `Get.assignTo` values from the Apigee XML:
 ```json
 { "getAuthApiBaseUrl": "auth.example.com" }
 ```
@@ -214,6 +226,8 @@ fetches a token, and validating a config (`caddy validate`, the `/deploy` gates,
 Cloud Build step) must not need one. Serving requests needs a service account; with
 user credentials the first request fails. `service_callout` with an `Audience` works
 the same way.
+
+An ID token for an audience is only sent to that audience's host, over HTTPS: on a deployed gateway, every `reverse_proxy` in a route that uses `google_auth` must be the host of one of the route's audiences. An audience also belongs to the first project to use it, or to the project `CADDYGEE_PATH_OWNERS` assigns it to, so one project can't call another's service with the gateway's identity.
 
 ---
 
@@ -370,6 +384,7 @@ service_callout {
 | `request_body_var <string>` | Flow variable whose value becomes the request body |
 | `response_var <string>` | Flow variable prefix for storing the response |
 | `timeout_seconds <int>` | Request timeout (default: 10) |
+| `audience <url>` | Attach the gateway's ID token for this audience. Must name the host of `target_url`, which must use `https` |
 
 > **Note:** Outbound request headers set via `<Add><Headers>` in Apigee's
 > `ServiceCallout` XML are not supported. The transpiler emits a `# WARNING` comment
@@ -467,7 +482,7 @@ verify_api_key {
 |---|---|
 | `api_key_ref <string>` | Apigee variable reference for where the key is read from |
 | `policy_name <string>` | Namespaces flow variables set on success (default: `VerifyAPIKey`) |
-| `collection <string>` | Firestore collection for the key index (default: `api_keys`) |
+| `collection <string>` | Firestore collection for the key index (default: `api_keys`). Not allowed in tenant fragments |
 | `passthrough` | Allow requests through when Firestore is not configured (default: fail-closed 503) |
 
 ---
@@ -541,7 +556,7 @@ quota {
 | `interval <int>` | Window size in seconds |
 | `interval_ref <string>` | Flow variable that overrides `interval` at request time |
 | `identifier_ref <string>` | Flow variable used as the per-key identifier; if empty, quota is global |
-| `collection <string>` | Firestore collection name (default: `quotas`) |
+| `policy_name <string>` | The Apigee policy name; with the project, it keeps this policy's counters separate |
 
 ---
 
@@ -573,7 +588,7 @@ kvm {
 }
 ```
 
-Firestore document (`kvm/KVM-Prod-AuthApiBaseUrl`) — field names must match `Get.assignTo`
+Firestore document (`kvm/my-project__KVM-Prod-AuthApiBaseUrl` for a route deployed by `my-project`) — field names must match `Get.assignTo`
 values from the Apigee XML (not the KVM key names):
 ```json
 { "getAuthApiBaseUrl": "auth.example.com" }
@@ -582,6 +597,5 @@ values from the Apigee XML (not the KVM key names):
 | Subdirective | Description |
 |---|---|
 | `entry <varname> <value>` | Static flow variable (baked in at transpile time; fallback when Firestore unavailable) |
-| `map_name <string>` | Firestore document ID in the KVM collection; enables live mode |
+| `map_name <string>` | The map's name; enables live mode. Read from `kvm/<project>__<map_name>`. May not contain `/` or start with `__` |
 | `cache_ttl_seconds <int>` | How long to cache Firestore values (default: 300) |
-| `collection <string>` | Firestore collection name (default: `kvm`) |

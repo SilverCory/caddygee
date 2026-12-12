@@ -1,6 +1,9 @@
 package main
 
 import (
+	"slices"
+
+	"caddygee/modules/apigeecompat"
 	"context"
 	"encoding/json"
 	"errors"
@@ -124,48 +127,154 @@ func adaptJSON(caddyBin, content string) ([]byte, error) {
 // checkFragmentConfig checks the fragment adapted inside an otherwise empty
 // site block (fragmentJSON) against the same site block with no fragment
 // (baselineJSON). Only the server's routes may differ.
-func checkFragmentConfig(fragmentJSON, baselineJSON []byte, up upstreamPolicy) ([]pathClaim, error) {
+func checkFragmentConfig(fragmentJSON, baselineJSON []byte, up upstreamPolicy) (fragmentClaims, error) {
 	var frag, base map[string]any
 	if err := json.Unmarshal(fragmentJSON, &frag); err != nil {
-		return nil, policyErr("adapted config is not valid JSON")
+		return fragmentClaims{}, policyErr("adapted config is not valid JSON")
 	}
 	if err := json.Unmarshal(baselineJSON, &base); err != nil {
-		return nil, fmt.Errorf("baseline config: %w", err)
+		return fragmentClaims{}, fmt.Errorf("baseline config: %w", err)
 	}
 	if strings.Contains(string(fragmentJSON), "{env.") || strings.Contains(string(fragmentJSON), "{file.") {
-		return nil, policyErr("environment and file placeholders are not allowed")
+		return fragmentClaims{}, policyErr("environment and file placeholders are not allowed")
 	}
 
 	fragRoutes, err := takeRoutes(frag)
 	if err != nil {
-		return nil, err
+		return fragmentClaims{}, err
 	}
 	if _, err := takeRoutes(base); err != nil {
-		return nil, fmt.Errorf("baseline config: %w", err)
+		return fragmentClaims{}, fmt.Errorf("baseline config: %w", err)
 	}
 	if !reflect.DeepEqual(frag, base) {
-		return nil, policyErr("fragment changes server or global settings; only routes are allowed")
+		return fragmentClaims{}, policyErr("fragment changes server or global settings; only routes are allowed")
 	}
 
-	var claims []pathClaim
+	var claims fragmentClaims
 	for i, r := range fragRoutes {
 		route, ok := r.(map[string]any)
 		if !ok {
-			return nil, policyErr("route %d is malformed", i)
+			return fragmentClaims{}, policyErr("route %d is malformed", i)
 		}
 		c, err := checkTopRouteMatch(i, route["match"])
 		if err != nil {
-			return nil, err
+			return fragmentClaims{}, err
 		}
-		claims = append(claims, c...)
+		claims.paths = append(claims.paths, c...)
 		if err := checkHandlers(route, up); err != nil {
-			return nil, err
+			return fragmentClaims{}, err
+		}
+		auds, err := checkAudiences(i, route, up)
+		if err != nil {
+			return fragmentClaims{}, err
+		}
+		claims.audiences = append(claims.audiences, auds...)
+	}
+	if len(claims.paths) == 0 {
+		return fragmentClaims{}, policyErr("fragment has no routes")
+	}
+	claims.paths = uniqueClaims(claims.paths)
+	claims.audiences = uniqueStrings(claims.audiences)
+	return claims, nil
+}
+
+// fragmentClaims are what a fragment takes for its project: the path
+// prefixes it routes and the ID token audiences it has the gateway mint.
+type fragmentClaims struct {
+	paths     []pathClaim
+	audiences []string
+}
+
+// checkAudiences finds the ID token audiences a route uses and checks each
+// token can only reach the service it names. google_auth puts the token on
+// the request the route proxies, so every upstream in a route that uses it
+// must be one of its audiences' hosts.
+func checkAudiences(i int, route map[string]any, up upstreamPolicy) ([]string, error) {
+	var audiences, authHosts, upstreamHosts []string
+	var plainUpstream bool
+	var walkErr error
+	walkHandlerMaps(route, func(h map[string]any) {
+		if walkErr != nil {
+			return
+		}
+		switch h["handler"] {
+		case "google_auth", "service_callout":
+			raw, _ := h["audience"].(string)
+			if raw == "" {
+				return
+			}
+			origin, err := apigeecompat.AudienceOrigin(raw)
+			if err != nil {
+				walkErr = policyErr("route %d: %v", i, err)
+				return
+			}
+			audiences = append(audiences, origin)
+			if h["handler"] == "google_auth" {
+				authHosts = append(authHosts, hostOf(origin))
+			} else if target, _ := h["target_url"].(string); !strings.EqualFold(hostOf(target), hostOf(origin)) {
+				walkErr = policyErr("route %d: service_callout audience %s names a different host from its target", i, origin)
+			}
+		case "reverse_proxy":
+			t, _ := h["transport"].(map[string]any)
+			if t == nil || t["tls"] == nil {
+				plainUpstream = true
+			}
+			ups, _ := h["upstreams"].([]any)
+			for _, u := range ups {
+				dial, _ := u.(map[string]any)["dial"].(string)
+				host := dial
+				if hh, _, err := net.SplitHostPort(dial); err == nil {
+					host = hh
+				}
+				upstreamHosts = append(upstreamHosts, strings.ToLower(host))
+			}
+		}
+	})
+	if walkErr != nil {
+		return nil, walkErr
+	}
+	if len(authHosts) == 0 {
+		return audiences, nil
+	}
+	if plainUpstream && !up.allowLoopback {
+		return nil, policyErr("route %d: google_auth sends an ID token, so its upstreams must use https", i)
+	}
+	for _, h := range upstreamHosts {
+		if !slices.Contains(authHosts, h) {
+			return nil, policyErr("route %d: upstream %s isn't the host of any google_auth audience in the route, so it would receive a token for another service", i, h)
 		}
 	}
-	if len(claims) == 0 {
-		return nil, policyErr("fragment has no routes")
+	return audiences, nil
+}
+
+func hostOf(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil {
+		return ""
 	}
-	return uniqueClaims(claims), nil
+	return strings.ToLower(u.Hostname())
+}
+
+func walkHandlerMaps(v any, fn func(map[string]any)) {
+	switch x := v.(type) {
+	case map[string]any:
+		if _, ok := x["handler"]; ok {
+			fn(x)
+		}
+		for _, c := range x {
+			walkHandlerMaps(c, fn)
+		}
+	case []any:
+		for _, c := range x {
+			walkHandlerMaps(c, fn)
+		}
+	}
+}
+
+func uniqueStrings(s []string) []string {
+	out := slices.Clone(s)
+	slices.Sort(out)
+	return slices.Compact(out)
 }
 
 // takeRoutes removes and returns the routes of the config's only HTTP server.
@@ -270,6 +379,10 @@ func checkHandler(name string, h map[string]any, up upstreamPolicy) error {
 				return err
 			}
 		}
+	case "kvm", "quota", "verify_api_key":
+		if h["collection"] != nil {
+			return policyErr("%s: collection can't be set; each policy uses the gateway's own collection", name)
+		}
 	case "service_callout":
 		if err := checkURL("service_callout target_url", h["target_url"], up); err != nil {
 			return err
@@ -355,7 +468,7 @@ func internalIP(ip net.IP) bool {
 
 // checkFragment applies the fragment policy. Results are cached by content,
 // because sync re-checks every stored fragment whenever the bucket changes.
-func (s *deployServer) checkFragment(fragment string) ([]pathClaim, error) {
+func (s *deployServer) checkFragment(fragment string) (fragmentClaims, error) {
 	key := hashOf(fragment)
 	s.policyMu.Lock()
 	if r, ok := s.policyCache[key]; ok {
@@ -366,7 +479,7 @@ func (s *deployServer) checkFragment(fragment string) ([]pathClaim, error) {
 
 	claims, err := s.evaluateFragment(fragment)
 	if err != nil && !isPolicyErr(err) {
-		return nil, err
+		return fragmentClaims{}, err
 	}
 	s.policyMu.Lock()
 	if s.policyCache == nil {
@@ -378,21 +491,21 @@ func (s *deployServer) checkFragment(fragment string) ([]pathClaim, error) {
 }
 
 type policyResult struct {
-	claims []pathClaim
+	claims fragmentClaims
 	err    error
 }
 
-func (s *deployServer) evaluateFragment(fragment string) ([]pathClaim, error) {
+func (s *deployServer) evaluateFragment(fragment string) (fragmentClaims, error) {
 	if err := checkFragmentSource(fragment); err != nil {
-		return nil, err
+		return fragmentClaims{}, err
 	}
 	base, err := adaptJSON(s.caddy(), fmt.Sprintf("%s {\n}\n", s.listenAddr))
 	if err != nil {
-		return nil, fmt.Errorf("adapting the empty site block: %w", err)
+		return fragmentClaims{}, fmt.Errorf("adapting the empty site block: %w", err)
 	}
 	frag, err := adaptJSON(s.caddy(), fmt.Sprintf("%s {\n%s\n}\n", s.listenAddr, fragment))
 	if err != nil {
-		return nil, policyErr("fragment is not a valid Caddyfile")
+		return fragmentClaims{}, policyErr("fragment is not a valid Caddyfile")
 	}
 	return checkFragmentConfig(frag, base, s.upstreams)
 }
