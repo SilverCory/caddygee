@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | any internet user with a GCP account |
 | CWE | CWE-1188 Initialization of a Resource with an Insecure Default |
-| Status | Open |
+| Status | Fixed on release (an empty or unset CADDYGEE_ALLOWED_CALLERS denies every /deploy caller) |
 
 ## Summary
 The caller allowlist is optional and fails open: when `CADDYGEE_ALLOWED_CALLERS` is unset or empty, any Google-signed ID token whose `aud` is the gateway URL is accepted, and the caller becomes a tenant named after its own project. Anyone can create a GCP project and service account and mint such a token, so the default configuration has no deploy authorization at all.

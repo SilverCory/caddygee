@@ -24,7 +24,7 @@
 //	FIRESTORE_PROJECT_ID  Project for the Caddy firestore app (default: detected from the metadata server)
 //	FIRESTORE_DATABASE_ID Firestore database (default: "(default)")
 //	DEBUG_SIGNING_KEY   HMAC signing key for debug token issuance/verification (optional)
-//	CADDYGEE_ALLOWED_CALLERS Comma- or space-separated service account emails allowed to call /deploy (optional; unset = any)
+//	CADDYGEE_ALLOWED_CALLERS Comma- or space-separated service account emails allowed to call /deploy (required; unset = nobody)
 //	CONFIG_SYNC_INTERVAL How often each instance checks GCS for fragment changes (default: 30s, 0 disables)
 //	DEBUG_ALLOWED_EMAIL If set, only this OIDC email may call /debug-token endpoints (optional)
 //
@@ -88,8 +88,8 @@ func main() {
 
 	srv.allowedCallers = parseAllowedCallers(os.Getenv("CADDYGEE_ALLOWED_CALLERS"))
 	srv.adminCallers = parseAllowedCallers(os.Getenv("CADDYGEE_ADMIN_CALLERS"))
-	if bucket != "" && len(srv.allowedCallers) == 0 {
-		log.Printf("WARNING: CADDYGEE_ALLOWED_CALLERS not set — any service account with a token for this audience can deploy")
+	if len(srv.allowedCallers) == 0 && os.Getenv("CADDYGEE_BYPASS_AUTH") != "1" {
+		log.Printf("WARNING: CADDYGEE_ALLOWED_CALLERS is not set — /deploy rejects every caller until it lists the deploying service accounts")
 	}
 
 	if key := os.Getenv("DEBUG_SIGNING_KEY"); key != "" {
@@ -218,7 +218,7 @@ type deployServer struct {
 	mu                sync.Mutex      // serialises deploys and syncs
 	loadedFingerprint string          // fingerprintOf the bucket when Caddy was last loaded; guarded by mu
 	loadedHash        string          // hashOf the Caddyfile Caddy is running; guarded by mu
-	allowedCallers    map[string]bool // CADDYGEE_ALLOWED_CALLERS; empty = any service account
+	allowedCallers    map[string]bool // CADDYGEE_ALLOWED_CALLERS; empty = nobody
 	adminCallers      map[string]bool // CADDYGEE_ADMIN_CALLERS: operators allowed to manage any project's API keys
 	policyMu          sync.Mutex
 	policyCache       map[string]policyResult // checkFragment results by fragment hash; guarded by policyMu
@@ -788,5 +788,5 @@ func parseAllowedCallers(raw string) map[string]bool {
 }
 
 func (s *deployServer) callerAllowed(email string) bool {
-	return len(s.allowedCallers) == 0 || s.allowedCallers[strings.ToLower(email)]
+	return s.allowedCallers[strings.ToLower(email)]
 }

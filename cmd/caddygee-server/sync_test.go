@@ -39,9 +39,9 @@ func TestSyncInterval(t *testing.T) {
 }
 
 func TestCallerAllowed(t *testing.T) {
-	open := &deployServer{allowedCallers: parseAllowedCallers("")}
-	if !open.callerAllowed("anyone@other-project.iam.gserviceaccount.com") {
-		t.Error("empty allowlist should allow any caller")
+	empty := &deployServer{allowedCallers: parseAllowedCallers("")}
+	if empty.callerAllowed("anyone@other-project.iam.gserviceaccount.com") {
+		t.Error("empty allowlist must allow nobody")
 	}
 
 	s := &deployServer{allowedCallers: parseAllowedCallers("deployer@p.iam.gserviceaccount.com, Ops@p.iam.gserviceaccount.com")}

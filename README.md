@@ -168,6 +168,7 @@ The caller's service account must have `roles/run.invoker` on the caddygee Cloud
 |----------|---------|-------------|
 | `CONFIG_BUCKET` | — | GCS bucket name for fragment storage (required for `/deploy`) |
 | `CADDYGEE_AUDIENCE` | — | Expected OIDC token audience — must match the public service URL (required for `/deploy`) |
+| `CADDYGEE_ALLOWED_CALLERS` | — | Comma- or space-separated service account emails allowed to call `/deploy` (required for `/deploy`). Unset or empty, every caller is rejected |
 | `DEPLOY_PORT` | `9090` | Port the deploy server listens on, on 127.0.0.1 only. Caddy forwards `/deploy` to it |
 | `LISTEN_ADDRESS` | `:8080` | Caddy bind address, passed to the fragment merger |
 | `ENVIRONMENT_NAME` | — | Apigee environment name (`preview`, `preprod`, `prod`); controls which `when` branches execute |

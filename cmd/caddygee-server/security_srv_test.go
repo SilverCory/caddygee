@@ -396,7 +396,6 @@ func TestSecurity_SRV02_DeployRejectsFragmentsAffectingOtherTenants(t *testing.T
 // ─── SRV-03: empty allowlist must allow nobody ───────────────────────────────
 
 func TestSecurity_SRV03_EmptyAllowlistAllowsNobody(t *testing.T) {
-	securitytest.Open(t, "SRV-03")
 	s := &deployServer{allowedCallers: parseAllowedCallers("")}
 	if s.callerAllowed("anyone@unrelated-project.iam.gserviceaccount.com") {
 		t.Error("callerAllowed accepted an arbitrary service account with CADDYGEE_ALLOWED_CALLERS unset; an empty allowlist must allow nobody")
@@ -404,7 +403,6 @@ func TestSecurity_SRV03_EmptyAllowlistAllowsNobody(t *testing.T) {
 }
 
 func TestSecurity_SRV03_DeployRejectsUnlistedCallerWhenAllowlistUnset(t *testing.T) {
-	securitytest.Open(t, "SRV-03")
 	useTestGoogleKeys(t)
 	h := newSrvHarness(t)
 	h.s.verifyToken = nil // real idtoken.Validate path
