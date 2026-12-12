@@ -3,9 +3,12 @@ package transpiler
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 
 	"caddygee/internal/apigee"
@@ -47,12 +50,18 @@ type Options struct {
 	// FirestoreDatabaseID sets database_id in the firestore_app block. Empty or
 	// invalid means "(default)".
 	FirestoreDatabaseID string
+	// SkipPolicies names policies whose type the gateway can't run and that
+	// the bundle author has chosen to drop. Security policy types can't be
+	// skipped.
+	SkipPolicies []string
 }
 
 // CaddyConfig is the top-level internal model for a Caddy configuration.
 // It maps directly to the Caddy JSON admin API envelope.
 type CaddyConfig struct {
 	Servers map[string]*Server
+	// Skipped lists the policies dropped with Options.SkipPolicies.
+	Skipped []string
 }
 
 // Server represents a single Caddy HTTP server (listen address + routes).
@@ -67,9 +76,6 @@ type Route struct {
 	MatcherName string
 	// Matcher holds the translated condition. Nil = match all.
 	Matcher *condition.CaddyMatcher
-	// UnsupportedCondition is the raw Apigee condition string when translation
-	// produced warnings (for comment output).
-	UnsupportedCondition string
 	// Handlers is the ordered list of middleware + terminal handler.
 	Handlers []Handler
 }
@@ -156,9 +162,16 @@ func (SubrouteHandler) handlerTag()      {}
 func (SubrouteHandler) ModuleID() string { return "http.handlers.subroute" }
 
 // Transpile converts an Apigee bundle into a CaddyConfig using the given options.
+// It fails when any part of the bundle can't be translated exactly: a policy
+// the gateway can't run, a Step naming no policy, a condition it can't
+// express, or a value that isn't safe to write into the config.
 func Transpile(bundle *apigee.Bundle, opts Options) (*CaddyConfig, error) {
 	if opts.ListenAddress == "" {
 		opts.ListenAddress = ":443"
+	}
+	mc, err := newMapCtx(bundle, opts)
+	if err != nil {
+		return nil, err
 	}
 
 	cfg := &CaddyConfig{
@@ -171,7 +184,7 @@ func Transpile(bundle *apigee.Bundle, opts Options) (*CaddyConfig, error) {
 	if len(bundle.ProxyEndpoints) > 0 {
 		srv0 := &Server{Listen: []string{opts.ListenAddress}}
 		for _, ep := range bundle.ProxyEndpoints {
-			routes, err := mapProxyEndpointRoutes(ep, bundle, opts)
+			routes, err := mapProxyEndpointRoutes(ep, mc)
 			if err != nil {
 				return nil, fmt.Errorf("proxy endpoint %q: %w", ep.Name, err)
 			}
@@ -179,8 +192,30 @@ func Transpile(bundle *apigee.Bundle, opts Options) (*CaddyConfig, error) {
 		}
 		cfg.Servers["srv0"] = srv0
 	}
-
+	if err := mc.err(); err != nil {
+		return nil, err
+	}
+	cfg.Skipped = mc.skippedNames()
 	return cfg, nil
+}
+
+// basePathPattern allows only unreserved characters, so a base path can't
+// carry a Caddy wildcard, placeholder or escape.
+var basePathPattern = regexp.MustCompile(`^(/[A-Za-z0-9._~-]+)*/?$`)
+
+// endpointBasePath validates a BasePath and returns it without a trailing
+// slash; "/" and "" become "".
+func endpointBasePath(raw string) (string, error) {
+	bp := strings.TrimSpace(raw)
+	if !basePathPattern.MatchString(bp) {
+		return "", fmt.Errorf("base path %q may only contain letters, digits and ._~- in each segment", raw)
+	}
+	for _, seg := range strings.Split(bp, "/") {
+		if seg == "." || seg == ".." {
+			return "", fmt.Errorf("base path %q has a . or .. segment", raw)
+		}
+	}
+	return strings.TrimSuffix(bp, "/"), nil
 }
 
 // mapProxyEndpointRoutes translates one ProxyEndpoint into a single route
@@ -188,12 +223,20 @@ func Transpile(bundle *apigee.Bundle, opts Options) (*CaddyConfig, error) {
 // matching flow, then the PostFlow fallback. Caddy sorts top-level routes by
 // matcher, so separate PreFlow and flow routes would run in the wrong order,
 // and an unmatched PreFlow route would apply to every proxy on the gateway.
-func mapProxyEndpointRoutes(ep apigee.ProxyEndpoint, bundle *apigee.Bundle, opts Options) ([]*Route, error) {
-	targets := resolveTargetForEndpoint(ep, bundle)
+func mapProxyEndpointRoutes(ep apigee.ProxyEndpoint, mc *mapCtx) ([]*Route, error) {
+	targets := resolveTargetForEndpoint(ep, mc.bundle)
+	for _, t := range targets {
+		if err := validUpstreamURL(t.URL); err != nil {
+			return nil, fmt.Errorf("target URL: %w", err)
+		}
+	}
 
-	base := strings.TrimSuffix(strings.TrimSpace(ep.HTTPProxyConnection.BasePath), "/")
+	base, err := endpointBasePath(ep.HTTPProxyConnection.BasePath)
+	if err != nil {
+		return nil, err
+	}
 
-	matcherPrefix := opts.MatcherPrefix
+	matcherPrefix := mc.opts.MatcherPrefix
 	if matcherPrefix == "" && base != "" {
 		matcherPrefix = sanitizeName(strings.TrimPrefix(base, "/"))
 	}
@@ -207,23 +250,18 @@ func mapProxyEndpointRoutes(ep apigee.ProxyEndpoint, bundle *apigee.Bundle, opts
 		endpoint.Matcher = &condition.CaddyMatcher{Paths: []string{base, base + "/*"}}
 	}
 
-	for _, step := range ep.PreFlow.Request.Steps {
-		endpoint.Handlers = append(endpoint.Handlers, mapStepToHandler(step, bundle))
-	}
+	endpoint.Handlers = append(endpoint.Handlers, mc.steps(ep.PreFlow.Request.Steps, "request")...)
 
 	var flows []*Route
-	for _, flow := range ep.Flows {
-		route, err := mapFlow(flow, bundle, targets, matcherPrefix)
+	names := mc.matcherNames
+	names[endpoint.MatcherName] = true
+	for i, flow := range ep.Flows {
+		route, err := mapFlow(flow, mc, targets, base)
 		if err != nil {
 			return nil, fmt.Errorf("flow %q: %w", flow.Name, err)
 		}
+		route.MatcherName = uniqueMatcherName(flow.Name, matcherPrefix, i, names)
 		if base != "" {
-			if route.Matcher == nil {
-				route.Matcher = &condition.CaddyMatcher{}
-			}
-			for j, p := range route.Matcher.Paths {
-				route.Matcher.Paths[j] = base + p
-			}
 			// Apigee passes only the path suffix to the backend.
 			route.Handlers = append([]Handler{RewriteHandler{StripPathPrefix: base}}, route.Handlers...)
 		}
@@ -238,9 +276,7 @@ func mapProxyEndpointRoutes(ep apigee.ProxyEndpoint, bundle *apigee.Bundle, opts
 	if base != "" {
 		fallback.Handlers = append(fallback.Handlers, RewriteHandler{StripPathPrefix: base})
 	}
-	for _, step := range ep.PostFlow.Request.Steps {
-		fallback.Handlers = append(fallback.Handlers, mapStepToHandler(step, bundle))
-	}
+	fallback.Handlers = append(fallback.Handlers, mc.steps(ep.PostFlow.Request.Steps, "request")...)
 	appendTargetHandlers(fallback, targets)
 	if len(ep.PostFlow.Request.Steps) > 0 || (len(ep.Flows) == 0 && hasTerminal(fallback.Handlers)) {
 		flows = append(flows, fallback)
@@ -258,6 +294,50 @@ func mapProxyEndpointRoutes(ep apigee.ProxyEndpoint, bundle *apigee.Bundle, opts
 	routes := []*Route{endpoint}
 	setVerifyAPIKeyBasePath(routes, ep.HTTPProxyConnection.BasePath)
 	return routes, nil
+}
+
+// uniqueMatcherName names a flow's matcher. A name with no letters or digits
+// falls back to its position, and a clash gets a numeric suffix, so two flows
+// never share one matcher.
+func uniqueMatcherName(flowName, prefix string, index int, used map[string]bool) string {
+	name := sanitizeName(flowName)
+	if name == "" {
+		name = fmt.Sprintf("flow%d", index+1)
+	}
+	if prefix != "" {
+		name = prefix + "_" + name
+	}
+	candidate := name
+	for n := 2; used[candidate]; n++ {
+		candidate = fmt.Sprintf("%s_%d", name, n)
+	}
+	used[candidate] = true
+	return candidate
+}
+
+// upstreamHost allows a DNS name or IP literal with an optional port.
+var upstreamHost = regexp.MustCompile(`^([A-Za-z0-9_]([A-Za-z0-9_-]*[A-Za-z0-9_])?(\.[A-Za-z0-9_]([A-Za-z0-9_-]*[A-Za-z0-9_])?)*\.?|\[[0-9A-Fa-f:.]+\])(:[0-9]{1,5})?$`)
+
+// validUpstreamURL checks a target URL is http(s)://host[:port] with nothing
+// Caddy would read as a placeholder or that reverse_proxy can't honour.
+func validUpstreamURL(raw string) error {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return fmt.Errorf("%q is not a valid URL: %v", raw, err)
+	}
+	if u.Scheme != "http" && u.Scheme != "https" {
+		return fmt.Errorf("%q must use http or https", raw)
+	}
+	if u.User != nil || u.Opaque != "" || u.RawQuery != "" || u.Fragment != "" || u.ForceQuery {
+		return fmt.Errorf("%q must not have user info, a query or a fragment", raw)
+	}
+	if u.Path != "" && u.Path != "/" {
+		return fmt.Errorf("%q must not have a path; reverse_proxy upstreams are scheme, host and port only", raw)
+	}
+	if !upstreamHost.MatchString(u.Host) || raw != u.Scheme+"://"+u.Host+u.Path {
+		return fmt.Errorf("%q has an invalid host", raw)
+	}
+	return nil
 }
 
 func hasTerminal(hs []Handler) bool {
@@ -320,60 +400,34 @@ func appendTargetHandlers(route *Route, targets []conditionalTarget) {
 	}
 }
 
-func mapFlow(flow apigee.Flow, bundle *apigee.Bundle, targets []conditionalTarget, matcherPrefix string) (*Route, error) {
-	name := sanitizeName(flow.Name)
-	if matcherPrefix != "" {
-		name = matcherPrefix + "_" + name
-	}
-	route := &Route{
-		MatcherName:          name,
-		UnsupportedCondition: flow.Condition,
-	}
+func mapFlow(flow apigee.Flow, mc *mapCtx, targets []conditionalTarget, base string) (*Route, error) {
+	route := &Route{}
 
-	// Parse and translate the condition.
-	if flow.Condition != "" {
+	// A flow's condition decides which flow's policies run, so anything less
+	// than an exact translation fails the transpile.
+	if strings.TrimSpace(flow.Condition) != "" {
+		flat := strings.Join(strings.Fields(flow.Condition), " ")
 		node, err := condition.Parse(flow.Condition)
 		if err != nil {
-			// Non-fatal: record the raw condition and continue.
-			route.Matcher = &condition.CaddyMatcher{
-				Unsupported: []string{"parse error: " + err.Error() + " in: " + flow.Condition},
-			}
-		} else {
-			route.Matcher = condition.ToCaddyMatcher(node)
+			return nil, fmt.Errorf("condition %q can't be parsed: %v", flat, err)
 		}
+		m := condition.Translate(node, base)
+		if len(m.Unsupported) > 0 {
+			return nil, fmt.Errorf("condition %q can't be translated exactly: %s", flat, strings.Join(m.Unsupported, "; "))
+		}
+		route.Matcher = m
 	}
 
-	// Request steps.
-	for _, step := range flow.Request.Steps {
-		route.Handlers = append(route.Handlers, mapStepToHandler(step, bundle))
-	}
+	route.Handlers = append(route.Handlers, mc.steps(flow.Request.Steps, "request")...)
 
 	// Response-phase steps wrap the ResponseWriter before the upstream call,
 	// so they must be placed BEFORE reverse_proxy in the handler chain.
-	for _, step := range flow.Response.Steps {
-		route.Handlers = append(route.Handlers, mapStepToHandlerPhase(step, bundle, "response"))
-	}
+	route.Handlers = append(route.Handlers, mc.steps(flow.Response.Steps, "response")...)
 
 	// Terminal: google auth (if needed) + reverse proxy, one per conditional target.
 	appendTargetHandlers(route, targets)
 
 	return route, nil
-}
-
-func mapStepToHandlerPhase(step apigee.Step, bundle *apigee.Bundle, phase string) Handler {
-	h := mapPolicyToHandler(step.Name, bundle, phase)
-	if step.Condition != "" {
-		return ConditionalHandler{Condition: normaliseCondition(step.Condition), Inner: h}
-	}
-	return h
-}
-
-func mapStepToHandler(step apigee.Step, bundle *apigee.Bundle) Handler {
-	h := mapPolicyToHandler(step.Name, bundle, "request")
-	if step.Condition != "" {
-		return ConditionalHandler{Condition: normaliseCondition(step.Condition), Inner: h}
-	}
-	return h
 }
 
 // normaliseCondition cleans up raw Apigee condition strings for use as bare
@@ -405,17 +459,10 @@ func normaliseCondition(s string) string {
 	return s
 }
 
-func mapPolicyToHandler(policyName string, bundle *apigee.Bundle, phase string) Handler {
-	pol, ok := bundle.Policies[policyName]
-	if !ok {
-		// Unknown policy — emit a placeholder comment via a static handler.
-		return PolicyHandler{
-			Module:     "http.handlers.unknown",
-			PolicyName: policyName,
-			Config:     json.RawMessage(`{}`),
-		}
-	}
+// errUnsupportedType marks a policy whose type has no gateway module.
+var errUnsupportedType = errors.New("policy type not supported by the gateway")
 
+func mapPolicyToHandler(pol apigee.Policy, bundle *apigee.Bundle, phase string) (Handler, error) {
 	switch pol.Type {
 	case "AssignMessage":
 		cfg := buildAssignMessageConfig(pol)
@@ -427,7 +474,7 @@ func mapPolicyToHandler(policyName string, bundle *apigee.Bundle, phase string) 
 			Module:     "http.handlers.assign_message",
 			PolicyName: pol.Name,
 			Config:     raw,
-		}
+		}, nil
 	case "ServiceCallout":
 		cfg := buildServiceCalloutConfig(pol)
 		raw, _ := json.Marshal(cfg)
@@ -435,18 +482,14 @@ func mapPolicyToHandler(policyName string, bundle *apigee.Bundle, phase string) 
 			Module:     "http.handlers.service_callout",
 			PolicyName: pol.Name,
 			Config:     raw,
-		}
+		}, nil
 	case "Javascript":
 		jsc := pol.JavaScriptCallout
 		// Resolve ResourceURL to inline source if needed.
 		if jsc.Source == "" && jsc.ResourceURL != "" {
 			src, err := resolveResourceURL(jsc.ResourceURL, bundle.Dir)
 			if err != nil {
-				return PolicyHandler{
-					Module:     "http.handlers.unknown",
-					PolicyName: pol.Name,
-					Config:     json.RawMessage(fmt.Sprintf(`{"type":"Javascript","reason":%q}`, err.Error())),
-				}
+				return nil, err
 			}
 			jsc = &apigee.JavaScriptCallout{
 				Source:    src,
@@ -455,11 +498,7 @@ func mapPolicyToHandler(policyName string, bundle *apigee.Bundle, phase string) 
 			pol.JavaScriptCallout = jsc
 		}
 		if jsc.Source == "" {
-			return PolicyHandler{
-				Module:     "http.handlers.unknown",
-				PolicyName: pol.Name,
-				Config:     json.RawMessage(`{"type":"Javascript","reason":"no Source or ResourceURL found"}`),
-			}
+			return nil, errors.New("Javascript policy has no Source or ResourceURL")
 		}
 		cfg := buildJavaScriptCalloutConfig(pol)
 		raw, _ := json.Marshal(cfg)
@@ -467,7 +506,7 @@ func mapPolicyToHandler(policyName string, bundle *apigee.Bundle, phase string) 
 			Module:     "http.handlers.js_callout",
 			PolicyName: pol.Name,
 			Config:     raw,
-		}
+		}, nil
 	case "RaiseFault":
 		cfg := buildRaiseFaultConfig(pol)
 		raw, _ := json.Marshal(cfg)
@@ -475,7 +514,7 @@ func mapPolicyToHandler(policyName string, bundle *apigee.Bundle, phase string) 
 			Module:     "http.handlers.raise_fault",
 			PolicyName: pol.Name,
 			Config:     raw,
-		}
+		}, nil
 	case "VerifyJWT":
 		cfg := buildVerifyJWTConfig(pol)
 		raw, _ := json.Marshal(cfg)
@@ -483,7 +522,7 @@ func mapPolicyToHandler(policyName string, bundle *apigee.Bundle, phase string) 
 			Module:     "http.handlers.verify_jwt",
 			PolicyName: pol.Name,
 			Config:     raw,
-		}
+		}, nil
 	case "VerifyGoogleIDToken":
 		cfg := buildVerifyGoogleIDTokenConfig(pol)
 		raw, _ := json.Marshal(cfg)
@@ -491,7 +530,7 @@ func mapPolicyToHandler(policyName string, bundle *apigee.Bundle, phase string) 
 			Module:     "http.handlers.verify_google_idtoken",
 			PolicyName: pol.Name,
 			Config:     raw,
-		}
+		}, nil
 	case "SpikeArrest":
 		cfg := buildSpikeArrestConfig(pol)
 		raw, _ := json.Marshal(cfg)
@@ -499,7 +538,7 @@ func mapPolicyToHandler(policyName string, bundle *apigee.Bundle, phase string) 
 			Module:     "http.handlers.spike_arrest",
 			PolicyName: pol.Name,
 			Config:     raw,
-		}
+		}, nil
 	case "CORS":
 		cfg := buildCORSConfig(pol)
 		raw, _ := json.Marshal(cfg)
@@ -507,7 +546,7 @@ func mapPolicyToHandler(policyName string, bundle *apigee.Bundle, phase string) 
 			Module:     "http.handlers.cors",
 			PolicyName: pol.Name,
 			Config:     raw,
-		}
+		}, nil
 	case "VerifyAPIKey":
 		cfg := buildVerifyAPIKeyConfig(pol)
 		raw, _ := json.Marshal(cfg)
@@ -515,7 +554,7 @@ func mapPolicyToHandler(policyName string, bundle *apigee.Bundle, phase string) 
 			Module:     "http.handlers.verify_api_key",
 			PolicyName: pol.Name,
 			Config:     raw,
-		}
+		}, nil
 	case "ExtractVariables":
 		cfg := buildExtractVariablesConfig(pol)
 		raw, _ := json.Marshal(cfg)
@@ -523,7 +562,7 @@ func mapPolicyToHandler(policyName string, bundle *apigee.Bundle, phase string) 
 			Module:     "http.handlers.extract_vars",
 			PolicyName: pol.Name,
 			Config:     raw,
-		}
+		}, nil
 	case "Quota":
 		cfg := buildQuotaConfig(pol)
 		raw, _ := json.Marshal(cfg)
@@ -531,7 +570,7 @@ func mapPolicyToHandler(policyName string, bundle *apigee.Bundle, phase string) 
 			Module:     "http.handlers.quota",
 			PolicyName: pol.Name,
 			Config:     raw,
-		}
+		}, nil
 	case "KeyValueMapOperations":
 		cfg := buildKVMConfig(pol)
 		raw, _ := json.Marshal(cfg)
@@ -539,14 +578,9 @@ func mapPolicyToHandler(policyName string, bundle *apigee.Bundle, phase string) 
 			Module:     "http.handlers.kvm",
 			PolicyName: pol.Name,
 			Config:     raw,
-		}
-	default:
-		return PolicyHandler{
-			Module:     "http.handlers.unknown",
-			PolicyName: pol.Name,
-			Config:     json.RawMessage(fmt.Sprintf(`{"type":%q}`, pol.Type)),
-		}
+		}, nil
 	}
+	return nil, errUnsupportedType
 }
 
 // assignMessageConfig is the JSON shape consumed by assign_message.

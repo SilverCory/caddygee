@@ -150,7 +150,7 @@ The transpiler emits this as the first handler of every proxy endpoint route, wi
 Evaluates an Apigee condition expression at request time. Invokes the inner handler
 only when the condition is true; otherwise falls through to the next handler.
 
-The condition is parsed once when the config loads. A condition the evaluator can't fully parse never matches, including under `NOT`, and is logged once at warn level. That covers unknown operators, unbalanced parentheses, leftover tokens, unterminated strings, invalid regular expressions and unsupported `request.*` variables. This fails closed: a step guarded by such a condition never runs.
+The condition is parsed once when the config loads. A condition the evaluator can't fully parse makes the config fail to load, so a deploy containing it is rejected. That covers unknown operators, unbalanced parentheses, leftover tokens, unterminated strings, invalid regular expressions and unsupported `request.*` variables. Treating it as false instead would silently skip the step it guards, such as a key check.
 
 | Operator | Aliases | Meaning |
 |---|---|---|
@@ -190,7 +190,7 @@ when request.verb = "POST" AND proxy.pathsuffix = "/graphql" {
 }
 ```
 
-The condition is the arguments to `when`. Quoted arguments stay string literals. A single quoted argument is taken as the whole condition.
+The condition is the arguments to `when`. The transpiler writes it as one quoted token, which is taken as the whole condition. In a hand-written `when`, quoted arguments stay string literals.
 
 ---
 
@@ -376,6 +376,7 @@ js_callout MyScript {
 | Subdirective | Description |
 |---|---|
 | `source <string>` | Inline JavaScript source (**required**) |
+| `source_base64 <string>` | The source, base64-encoded. The transpiler uses it when no Caddyfile quoting can carry the source |
 | `timeout_ms <int>` | Execution timeout in milliseconds (default: 200) |
 | `lib_dir <path>` | Directory of shared `.js` library files pre-loaded into every runtime |
 

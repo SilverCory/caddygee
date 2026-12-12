@@ -467,7 +467,9 @@ var sysTenantAttacks = []sysTenantAttack{
 func TestSecurity_SYS04_HostileTenantIsolation(t *testing.T) {
 	for _, a := range sysTenantAttacks {
 		t.Run(a.name, func(t *testing.T) {
-			securitytest.Open(t, a.open)
+			if a.open != "" {
+				securitytest.Open(t, a.open)
+			}
 			gw, _ := sysStartGateway(t, false)
 			st := &sysTenants{gw: gw, rec: &sysRecorder{}}
 			evil := st.rec.upstream(t, "EVIL")

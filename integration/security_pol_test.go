@@ -24,7 +24,8 @@ func TestSecurity_POL01_PreFlowPathSuffixExcludesBasePath(t *testing.T) {
 		resp := gw.GET(p)
 		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
-		if resp.StatusCode != http.StatusForbidden {
+		// The // variant is rejected earlier, by the ambiguous-path guard (SYS-06).
+		if resp.StatusCode != http.StatusForbidden && resp.StatusCode != http.StatusBadRequest {
 			t.Errorf("GET %s: got %d %q; the PreFlow RaiseFault on proxy.pathsuffix MatchesPath \"/admin/**\" did not run", p, resp.StatusCode, body)
 		}
 	}

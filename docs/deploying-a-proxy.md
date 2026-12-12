@@ -225,7 +225,7 @@ No action needed here unless caddygee needs access to additional GCP resources.
 
 ### PEM public keys and JavaScript source
 
-When the transpiler emits `verify_jwt` with a `public_key` or `js_callout` with a `source` block, it uses Caddyfile backtick quoting so multi-line content is preserved literally. If you hand-edit a fragment or write one without the CLI, make sure these fields use backtick-quoted strings with **real newlines** — not JSON `\n` escape sequences.
+The transpiler quotes multi-line values such as `verify_jwt` `public_key` and `js_callout` `source` with backticks, or with double quotes when the value holds a backtick, so they are preserved literally. JavaScript that neither can carry is written as `source_base64`. See [Writing bundle values into the Caddyfile](dev/transpiler.md#writing-bundle-values-into-the-caddyfile). If you hand-edit a fragment or write one without the CLI, make sure these fields use backtick-quoted strings with **real newlines** — not JSON `\n` escape sequences.
 
 **Correct:**
 ```caddyfile

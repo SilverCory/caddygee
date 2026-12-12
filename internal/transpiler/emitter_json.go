@@ -4,8 +4,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
-
-	"caddygee/internal/condition"
 )
 
 // caddyJSONServer is the Caddy JSON schema for a single HTTP server.
@@ -59,68 +57,17 @@ func routeToJSON(route *Route) (caddyJSONRoute, error) {
 	jr := caddyJSONRoute{Terminal: true}
 
 	// Build matcher set.
-	if route.Matcher != nil && hasConstraints(route.Matcher) {
-		m := make(map[string]any)
-		if len(route.Matcher.Methods) > 0 {
-			if route.Matcher.NegateMethods {
-				m["not"] = map[string]any{"method": route.Matcher.Methods}
-			} else {
-				m["method"] = route.Matcher.Methods
+	if route.Matcher != nil {
+		if len(route.Matcher.Unsupported) > 0 {
+			return jr, fmt.Errorf("condition not translatable: %s", strings.Join(route.Matcher.Unsupported, "; "))
+		}
+		if route.Matcher.HasConstraints() {
+			raw, err := json.Marshal(route.Matcher.MatcherSet())
+			if err != nil {
+				return jr, err
 			}
+			jr.Match = []json.RawMessage{raw}
 		}
-		if len(route.Matcher.Paths) > 0 {
-			m["path"] = route.Matcher.Paths
-		}
-		if len(route.Matcher.ExcludePaths) > 0 {
-			// Caddy JSON: "not" is an array of matcher sets.
-			var notMatchers []map[string]any
-			for _, p := range route.Matcher.ExcludePaths {
-				notMatchers = append(notMatchers, map[string]any{
-					"path": []string{p},
-				})
-			}
-			m["not"] = notMatchers
-		}
-		if len(route.Matcher.Headers) > 0 {
-			hm := make(map[string][]string)
-			for k, v := range route.Matcher.Headers {
-				hm[k] = []string{v}
-			}
-			m["header"] = hm
-		}
-		if len(route.Matcher.HeadersPresent) > 0 {
-			// In Caddy JSON, an empty string value means "header must be present".
-			hm, ok := m["header"].(map[string][]string)
-			if !ok {
-				hm = make(map[string][]string)
-				m["header"] = hm
-			}
-			for _, h := range route.Matcher.HeadersPresent {
-				hm[h] = []string{}
-			}
-		}
-		if len(route.Matcher.HeaderRegexp) > 0 {
-			hrm := make(map[string]any)
-			for k, v := range route.Matcher.HeaderRegexp {
-				hrm[k] = v
-			}
-			m["header_regexp"] = hrm
-		}
-		if len(route.Matcher.NegateHeaderRegexp) > 0 {
-			// Add negated header regexp entries to the "not" array.
-			notMatchers, _ := m["not"].([]map[string]any)
-			for k, v := range route.Matcher.NegateHeaderRegexp {
-				notMatchers = append(notMatchers, map[string]any{
-					"header_regexp": map[string]any{k: v},
-				})
-			}
-			m["not"] = notMatchers
-		}
-		raw, err := json.Marshal(m)
-		if err != nil {
-			return jr, err
-		}
-		jr.Match = []json.RawMessage{raw}
 	}
 
 	// Build handler chain.
@@ -141,6 +88,9 @@ func handlerToJSON(h Handler) (json.RawMessage, error) {
 		return flowStateJSON(v)
 
 	case PolicyHandler:
+		if name := moduleShortName(v.Module); name == "unknown" || name == "" {
+			return nil, fmt.Errorf("policy %q: no gateway module for this policy", v.PolicyName)
+		}
 		// Merge the module ID into the policy's own config object.
 		var m map[string]any
 		if err := json.Unmarshal(v.Config, &m); err != nil {
@@ -166,6 +116,9 @@ func handlerToJSON(h Handler) (json.RawMessage, error) {
 		})
 
 	case ReverseProxyHandler:
+		if err := validUpstreamURL(v.Upstream); err != nil {
+			return nil, fmt.Errorf("target URL: %w", err)
+		}
 		host := stripScheme(v.Upstream)
 		isHTTPS := strings.HasPrefix(v.Upstream, "https://")
 		if isHTTPS && !strings.Contains(host, ":") {
@@ -222,12 +175,6 @@ func handlerToJSON(h Handler) (json.RawMessage, error) {
 	default:
 		return nil, fmt.Errorf("unknown handler type %T", h)
 	}
-}
-
-func hasConstraints(m *condition.CaddyMatcher) bool {
-	return len(m.Methods) > 0 || len(m.Paths) > 0 || len(m.ExcludePaths) > 0 ||
-		len(m.Headers) > 0 || len(m.HeadersPresent) > 0 || len(m.HeaderRegexp) > 0 ||
-		len(m.NegateHeaderRegexp) > 0
 }
 
 // moduleShortName extracts the last segment of a dot-delimited module ID.

@@ -193,3 +193,17 @@ func TestAudiences_OperatorAssignment(t *testing.T) {
 		t.Errorf("an unassigned project used an assigned audience: %d %s; want 409", rec.Code, rec.Body)
 	}
 }
+
+// A when whose condition can't be parsed must fail the deploy: treating it as
+// false would silently skip the step it guards (TRN-06).
+func TestDeployRejectsUnparseableWhen(t *testing.T) {
+	h := newSrvHarness(t)
+	bad := "route /orders/* {\n\twhen \"request.verb ~~~ \\\"GET\\\"\" {\n\t\traise_fault {\n\t\t\tstatus_code 403\n\t\t}\n\t}\n\trespond ok\n}"
+	if rec := h.deploy("tenant-a", "orders", bad); rec.Code == http.StatusOK {
+		t.Errorf("a when with an unparseable condition deployed")
+	}
+	good := strings.Replace(bad, "~~~", "=", 1)
+	if rec := h.deploy("tenant-a", "orders", good); rec.Code != http.StatusOK {
+		t.Errorf("control: a valid when: %d %s", rec.Code, rec.Body)
+	}
+}

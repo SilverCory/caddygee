@@ -2,18 +2,19 @@ package condition_test
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
-	"net/http"
+	"math/rand"
 	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/caddyserver/caddy/v2"
 	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
 
 	"caddygee/internal/condition"
-	"caddygee/internal/securitytest"
 )
 
 // ---------------------------------------------------------------------------
@@ -27,7 +28,7 @@ func trnParseNoPanic(expr string) (err error, panicked any) {
 }
 
 func TestSecurity_TRN11_MalformedConditionReturnsError(t *testing.T) {
-	securitytest.Open(t, "TRN-11")
+
 	for _, expr := range []string{
 		`request.verb = "GET`,
 		`request.verb = "GET\`,
@@ -48,7 +49,7 @@ func TestSecurity_TRN11_MalformedConditionReturnsError(t *testing.T) {
 }
 
 func FuzzConditionParseNeverPanics(f *testing.F) {
-	securitytest.Open(f, "TRN-11")
+
 	for _, s := range []string{`request.verb = "GET"`, `a = "b`, `x = 'y\`, `NOT (a = "b") and c`, `((`, `"`} {
 		f.Add(s)
 	}
@@ -147,62 +148,39 @@ func (g *trnGen) expr(depth int) (string, trnRef) {
 	}
 }
 
-// trnCaddyMatch evaluates a CaddyMatcher the way the emitted Caddyfile named
-// matcher does: each field is ANDed, values within a field are ORed, and each
-// excluded path is its own `not path` line. It uses Caddy's own matchers.
-func trnCaddyMatch(t *testing.T, m *condition.CaddyMatcher, method, path, role string) bool {
+// trnMatcherSets provisions m's JSON matcher set with Caddy's own matchers,
+// the same set the emitters produce.
+func trnMatcherSets(t *testing.T, m *condition.CaddyMatcher) caddyhttp.MatcherSets {
+	t.Helper()
+	raw := caddy.ModuleMap{}
+	for k, v := range m.MatcherSet() {
+		b, err := json.Marshal(v)
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw[k] = b
+	}
+	ctx, cancel := caddy.NewContext(caddy.Context{Context: context.Background()})
+	t.Cleanup(cancel)
+	r := caddyhttp.Route{MatcherSetsRaw: caddyhttp.RawMatcherSets{raw}}
+	if err := r.ProvisionMatchers(ctx); err != nil {
+		t.Fatalf("provisioning matcher %v: %v", m.MatcherSet(), err)
+	}
+	return r.MatcherSets
+}
+
+func trnCaddyMatch(t *testing.T, sets caddyhttp.MatcherSets, method, path, role string) bool {
 	t.Helper()
 	req := httptest.NewRequest(method, "http://example.com"+path, nil)
 	if role != "" {
 		req.Header.Set("X-Role", role)
 	}
-	repl := caddy.NewReplacer()
-	req = req.WithContext(context.WithValue(req.Context(), caddy.ReplacerCtxKey, repl))
-
-	matchPath := func(ps []string) bool {
-		mp := caddyhttp.MatchPath(append([]string(nil), ps...))
-		if err := mp.Provision(caddy.Context{}); err != nil {
-			t.Fatal(err)
-		}
-		ok, err := mp.MatchWithError(req)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return ok
+	caddyhttp.NewTestReplacer(req)
+	ok, err := sets.AnyMatchWithError(req)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if len(m.Methods) > 0 {
-		ok, _ := caddyhttp.MatchMethod(m.Methods).MatchWithError(req)
-		if m.NegateMethods {
-			ok = !ok
-		}
-		if !ok {
-			return false
-		}
-	}
-	if len(m.Paths) > 0 && !matchPath(m.Paths) {
-		return false
-	}
-	for _, p := range m.ExcludePaths {
-		if matchPath([]string{p}) {
-			return false
-		}
-	}
-	for k, v := range m.Headers {
-		ok, _ := caddyhttp.MatchHeader(http.Header{k: {v}}).MatchWithError(req)
-		if !ok {
-			return false
-		}
-	}
-	for _, h := range m.HeadersPresent {
-		ok, _ := caddyhttp.MatchHeader(http.Header{h: {"*"}}).MatchWithError(req)
-		if !ok {
-			return false
-		}
-	}
-	if len(m.HeaderRegexp) > 0 || len(m.NegateHeaderRegexp) > 0 {
-		t.Fatalf("generator produced a header regexp matcher it does not model")
-	}
-	return true
+	return ok
 }
 
 // trnCheckNotMorePermissive returns a description of the first request the
@@ -214,14 +192,14 @@ func trnCheckNotMorePermissive(t *testing.T, expr string, ref trnRef) string {
 	}
 	m := condition.ToCaddyMatcher(node)
 	if len(m.Unsupported) > 0 {
-		// Accepted only because TRN-03's fix turns this into a transpile error;
-		// TestSecurity_TRN03_UntranslatableFlowConditionRefused covers it.
+		// The transpiler refuses these; TestSecurity_TRN03_UntranslatableFlowConditionRefused covers it.
 		return ""
 	}
+	sets := trnMatcherSets(t, m)
 	for _, method := range trnMethods {
 		for _, path := range trnPaths {
 			for _, role := range trnRoles {
-				if trnCaddyMatch(t, m, method, path, role) && !ref(method, path, role) {
+				if trnCaddyMatch(t, sets, method, path, role) && !ref(method, path, role) {
 					return fmt.Sprintf("%s %s (x-role=%q)", method, path, role)
 				}
 			}
@@ -231,7 +209,7 @@ func trnCheckNotMorePermissive(t *testing.T, expr string, ref trnRef) string {
 }
 
 func TestSecurity_TRN14_AndOfSameVariableNotWidenedToOr(t *testing.T) {
-	securitytest.Open(t, "TRN-14")
+
 	cases := []struct {
 		expr string
 		ref  trnRef
@@ -256,9 +234,7 @@ func TestSecurity_TRN14_AndOfSameVariableNotWidenedToOr(t *testing.T) {
 // and one header, translates them, and checks with Caddy's own matchers that
 // the matcher never accepts a request the condition rejects.
 func FuzzConditionMatcherNotMorePermissive(f *testing.F) {
-	securitytest.Open(f, "TRN-03")
-	securitytest.Open(f, "TRN-04")
-	securitytest.Open(f, "TRN-14")
+
 	for _, seed := range [][]byte{
 		{1, 3, 0}, // MatchesPath "/a/**"
 		{1, 1, 0}, // MatchesPath "/a/*"
@@ -277,4 +253,152 @@ func FuzzConditionMatcherNotMorePermissive(f *testing.F) {
 			t.Fatalf("condition %q: translated matcher accepts %s, which the condition rejects", expr, bad)
 		}
 	})
+}
+
+// TestSecurity_TRN03_TranslatedMatcherAgreesWithApigee checks that every
+// generated condition translates, and that the matcher accepts exactly the
+// requests the condition accepts, with and without a base path.
+func TestSecurity_TRN03_TranslatedMatcherAgreesWithApigee(t *testing.T) {
+	rng := rand.New(rand.NewSource(1))
+	for i := 0; i < 1500; i++ {
+		data := make([]byte, 24)
+		rng.Read(data)
+		expr, ref := (&trnGen{data: data}).expr(0)
+		node, err := condition.Parse(expr)
+		if err != nil {
+			t.Fatalf("%s: %v", expr, err)
+		}
+		base := ""
+		if i%2 == 1 {
+			base = "/orders"
+		}
+		m := condition.Translate(node, base)
+		if len(m.Unsupported) > 0 {
+			t.Fatalf("%s: not translated: %v", expr, m.Unsupported)
+		}
+		sets := trnMatcherSets(t, m)
+		prefixes := []string{base}
+		if base != "" {
+			prefixes = append(prefixes, strings.ToUpper(base))
+		}
+		for _, method := range trnMethods {
+			for _, path := range trnPaths {
+				for _, role := range trnRoles {
+					want := ref(method, path, role)
+					for _, pre := range prefixes {
+						if got := trnCaddyMatch(t, sets, method, pre+path, role); got != want {
+							t.Fatalf("%s (base %q): %s %s x-role=%q matched=%v, want %v\nmatcher: %#v", expr, base, method, pre+path, role, got, want, m.MatcherSet())
+						}
+					}
+				}
+			}
+		}
+	}
+}
+
+func TestSecurity_TRN03_UnsupportedConditionsReported(t *testing.T) {
+	for _, expr := range []string{
+		`request.content = "x"`,
+		`client.ip = "10.0.0.1"`,
+		`request.header.x-role`,
+		`request.queryparam.debug = null`,
+		`proxy.pathsuffix JavaRegex "^/a$|^/b$"`,
+		`proxy.pathsuffix JavaRegex "(?<=x)a"`,
+		`request.verb > "GET"`,
+		`request.header.x{y} = "a"`,
+		`environment.name = "prod"`,
+		`proxy.pathsuffix MatchesPath "/a" and environment.name = "prod"`,
+	} {
+		node, err := condition.Parse(expr)
+		if err != nil {
+			continue
+		}
+		if m := condition.ToCaddyMatcher(node); len(m.Unsupported) == 0 {
+			t.Errorf("%s translated to %v; it must be reported as unsupported", expr, m.MatcherSet())
+		}
+	}
+}
+
+func TestSecurity_TRN03_QueryParamAndRegexMatchers(t *testing.T) {
+	cases := []struct {
+		expr string
+		yes  []string
+		no   []string
+	}{
+		{`request.queryparam.debug = "true"`, []string{"GET /x?debug=true"}, []string{"GET /x", "GET /x?debug=false", "GET /x?debug=true1"}},
+		{`proxy.pathsuffix JavaRegex "^/public/.*"`, []string{"GET /public/a/b"}, []string{"GET /admin/public/x", "GET /PUBLIC/x"}},
+		{`request.verb = "GET" && proxy.pathsuffix MatchesPath "/public/**"`, []string{"GET /public/a/b"}, []string{"POST /public/a", "GET /private/x"}},
+		{`(request.verb = "OPTIONS") || (proxy.pathsuffix = "/health")`, []string{"OPTIONS /x", "GET /health"}, []string{"GET /x", "GET /health/x"}},
+		{`request.header.x-role != "admin"`, []string{"GET /x", "GET /x role=user"}, []string{"GET /x role=admin"}},
+		{`proxy.pathsuffix MatchesPath "/a/{x}/*"`, []string{"GET /a/{x}/1"}, []string{"GET /a/b/1"}},
+		{`request.header.x-role = "a*"`, []string{"GET /x role=a*"}, []string{"GET /x role=ab"}},
+	}
+	for _, c := range cases {
+		node, err := condition.Parse(c.expr)
+		if err != nil {
+			t.Fatalf("%s: %v", c.expr, err)
+		}
+		m := condition.ToCaddyMatcher(node)
+		if len(m.Unsupported) > 0 {
+			t.Fatalf("%s: %v", c.expr, m.Unsupported)
+		}
+		sets := trnMatcherSets(t, m)
+		check := func(req string, want bool) {
+			parts := strings.Fields(req)
+			role := ""
+			if len(parts) == 3 {
+				role = strings.TrimPrefix(parts[2], "role=")
+			}
+			if got := trnCaddyMatch(t, sets, parts[0], parts[1], role); got != want {
+				t.Errorf("%s: %s matched=%v, want %v (matcher %v)", c.expr, req, got, want, m.MatcherSet())
+			}
+		}
+		for _, r := range c.yes {
+			check(r, true)
+		}
+		for _, r := range c.no {
+			check(r, false)
+		}
+	}
+}
+
+func TestSecurity_TRN04_MatchesPathGlobSemantics(t *testing.T) {
+	cases := []struct {
+		glob    string
+		yes, no []string
+	}{
+		{"/admin/**", []string{"/admin/x", "/admin/x/y", "/admin/users/42/delete"}, []string{"/admin", "/administrator/x", "/x/admin/y"}},
+		{"/items/*", []string{"/items/1", "/items/"}, []string{"/items/1/secret", "/items"}},
+		{"/*/admin", []string{"/a/admin"}, []string{"/a/b/admin", "/admin"}},
+		{"/**/export", []string{"/a/export", "/a/b/c/export"}, []string{"/a/export/x", "/a/exports"}},
+		{"/v1.0/x", []string{"/v1.0/x"}, []string{"/v1a0/x"}},
+	}
+	for _, c := range cases {
+		re := regexp.MustCompile(condition.MatchesPathRegexp(c.glob))
+		for _, p := range c.yes {
+			if !re.MatchString(p) {
+				t.Errorf("MatchesPath %q must match %q", c.glob, p)
+			}
+		}
+		for _, p := range c.no {
+			if re.MatchString(p) {
+				t.Errorf("MatchesPath %q must not match %q", c.glob, p)
+			}
+		}
+	}
+}
+
+func TestSecurity_TRN04_MatchesPathRegexpIsLinear(t *testing.T) {
+	re := regexp.MustCompile(condition.MatchesPathRegexp("/**/a/**/a/**/x"))
+	time1 := func(n int) time.Duration {
+		path := strings.Repeat("/a", n)
+		start := time.Now()
+		re.MatchString(path)
+		return time.Since(start)
+	}
+	short, long := time1(1<<13), time1(1<<15)
+	// Linear time grows 4x here; the old backtracking matcher grew 64x or more.
+	if long > 12*short+50*time.Millisecond {
+		t.Errorf("4x longer path took %v against %v: not linear", long, short)
+	}
 }

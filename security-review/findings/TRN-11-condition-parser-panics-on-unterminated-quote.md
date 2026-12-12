@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | bundle author |
 | CWE | CWE-129 Improper Validation of Array Index |
-| Status | Open |
+| Status | Fixed on release (unterminated literals return an error; escapes in literals are unescaped) |
 
 ## Summary
 `tokenize` scans a quoted string to the closing quote, then slices `s[i:j+1]`. When the quote is never closed, or the string ends in a backslash, `j` is already `len(s)` or `len(s)+1`, so the slice is out of range and `condition.Parse` panics. `caddygee-cli transpile` crashes with a stack trace instead of reporting which condition is bad. Nothing on the gateway calls `condition.Parse`, so the impact is limited to the CLI and CI.

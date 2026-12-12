@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | unauthenticated internet client |
 | CWE | CWE-863 Incorrect Authorization |
-| Status | Open |
+| Status | Fixed on release (negated paths carry the base path; positive and negated methods kept apart; JSON not-list appended) |
 
 ## Summary
 Three bugs turn negated conditions into matchers broader than Apigee's:

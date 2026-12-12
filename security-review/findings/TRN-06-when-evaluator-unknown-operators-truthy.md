@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | unauthenticated internet client |
 | CWE | CWE-697 Incorrect Comparison |
-| Status | Fixed on release (when parses conditions with a full Apigee grammar once at provision; anything it can't parse never matches, even under NOT, and is logged at warn) |
+| Status | Fixed on release (when parses conditions with a full Apigee grammar once at provision; a condition it can't parse fails provisioning, so the deploy is rejected) |
 
 ## Summary
 `evalComparison` only knows `= == != > < >= <= MatchesPath Matches StartsWith`. For any other operator (`~~`, `JavaRegex`, `~`, `~/`, `=|`, `:=`, `Like`, `EqualsCaseInsensitive`), it treats the left side as a boolean variable. A non-empty request path or verb is "true". The remaining tokens are returned as `rest`, and `evalAnd`/`evalOr` stop because they only recognise the words `and`/`or`, so the rest is ignored. `&&` and `||` are ignored the same way. Step conditions guarding auth policies therefore evaluate to a constant, and `NOT (...)` forms disable the policy for every request.

@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | bundle author or tenant; then any internet client chooses the route by header |
 | CWE | CWE-74 Improper Neutralization of Special Elements in Output Used by a Downstream Component |
-| Status | Open |
+| Status | Fixed on release (base paths limited to unreserved characters, so no wildcard or placeholder reaches a matcher) |
 
 ## Summary
 `<BasePath>` is only trimmed, then written as `path <base>` and `path <base>/*`. Caddy reads `*` in a path pattern as a wildcard, and expands `{...}` placeholders on every request. Some examples:

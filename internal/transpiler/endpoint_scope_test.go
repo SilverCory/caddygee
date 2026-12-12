@@ -96,7 +96,7 @@ func TestEmitCaddyfile_EndpointRoute(t *testing.T) {
 	}
 	for _, want := range []string{
 		"@orders__endpoint_default {\n\t\tpath /orders\n\t\tpath /orders/*\n\t}",
-		"route @orders__endpoint_default {\n\t\tflow_state {\n\t\t\tbase_path \"/orders\"\n\t\t}\n\t\tverify_api_key {",
+		"route @orders__endpoint_default {\n\t\tflow_state {\n\t\t\tbase_path /orders\n\t\t}\n\t\tverify_api_key {",
 		"policy_name CheckKey",
 		"\n\t\troute {\n\t\t\turi strip_prefix /orders\n",
 	} {

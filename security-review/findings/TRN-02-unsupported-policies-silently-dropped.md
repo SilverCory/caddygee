@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | unauthenticated internet client (precondition: a bundle uses any policy type the gateway lacks) |
 | CWE | CWE-636 Not Failing Securely ('Failing Open') |
-| Status | Open |
+| Status | Fixed on release (unsupported policies, missing Step policies and duplicates fail the transpile; --skip-policy drops named non-security policies only) |
 
 ## Summary
 A Step whose policy type has no module, or whose name doesn't resolve to a policy, is mapped to `http.handlers.unknown`. The Caddyfile emitter writes that as a `# WARNING` comment and nothing else. Transpile exits 0 and prints nothing to stderr, and the fragment passes every deploy gate. Common Apigee security policies (OAuthV2, BasicAuthentication, AccessControl, JSON/XML/RegularExpressionProtection, VerifyAPIKey variants we don't parse, HMAC, SAML, GenerateJWT/DecodeJWT) are dropped without anyone noticing, and the proxy serves traffic with no authentication.

@@ -15,6 +15,9 @@ const RunOpenEnv = "CADDYGEE_SECURITY_RUN_OPEN"
 // guards against it coming back.
 func Open(t testing.TB, id string) {
 	t.Helper()
+	if id == "" {
+		t.Fatal("securitytest.Open needs a finding ID")
+	}
 	if os.Getenv(RunOpenEnv) == "" {
 		t.Skipf("open security finding %s (security-review/findings); set %s=1 to run", id, RunOpenEnv)
 	}

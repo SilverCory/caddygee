@@ -2,6 +2,36 @@
 
 Common issues and how to fix them.
 
+## `transpile` fails: "the gateway can't run this bundle as written"
+
+| Field | Detail |
+|---|---|
+| Diagnosis | A Step runs a policy type with no gateway module, names a policy that doesn't exist, or a `Javascript` resource can't be read. The error lists each one |
+| Check | The policy names and types in the error, against [Supported Apigee Policies](../README.md#supported-apigee-policies) |
+| Fix | Fix typos in Step names. For a type with no security effect (for example `MessageLogging`, `StatisticsCollector`), rerun with `--skip-policy <name>`. Security types, `FlowCallout` and code callouts can't be skipped: remove the Step from the bundle or implement the policy another way |
+
+---
+
+## `transpile` fails: "condition ... can't be translated exactly"
+
+| Field | Detail |
+|---|---|
+| Diagnosis | A flow `<Condition>` uses a variable or operator the translator can't express as a Caddy matcher, such as `request.content`, `client.ip`, a flow variable or a Java-only regex |
+| Check | The reason after the condition in the error, against [Condition Translation](dev/transpiler.md#condition-translation-internalcondition) |
+| Fix | Rewrite the condition with supported variables (`request.verb`, `proxy.pathsuffix`, `request.path`, `request.header.*`, `request.queryparam.*`), or move the check into a step condition. `environment.name` only works in step conditions and RouteRules |
+
+---
+
+## `transpile` fails: a policy field "contains {$" or "can't hold"
+
+| Field | Detail |
+|---|---|
+| Diagnosis | A bundle value can't be written safely into the Caddyfile. Caddy replaces `{$VAR}` with its own environment variables before parsing, and has no escape for it |
+| Check | The policy and field named in the error |
+| Fix | Remove `{$` from the value. For a value with both a backtick and `\"`, change one of them |
+
+---
+
 ## `/deploy` returns 503
 
 **Cause:** The deploy endpoint is disabled. This happens when `CONFIG_BUCKET` or `CADDYGEE_AUDIENCE` is not set on the running container.

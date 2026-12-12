@@ -1,6 +1,7 @@
 package apigeecompat
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -75,9 +76,10 @@ func (c *Conditional) Provision(ctx caddy.Context) error {
 	}
 	c.inner = h
 	c.node, c.parseErr = parseCondition(c.Condition)
-	if err := c.parseErr; err != nil && c.logger != nil {
-		c.logger.Warn("when: condition can't be parsed and will never match",
-			zap.String("condition", c.Condition), zap.Error(err))
+	// A condition that can't be parsed is refused rather than treated as false:
+	// "never true" would silently skip the step it guards, such as a key check.
+	if c.parseErr != nil {
+		return fmt.Errorf("when: condition %q can't be parsed: %w", c.Condition, c.parseErr)
 	}
 	return nil
 }
@@ -357,6 +359,14 @@ func parseConditionalCaddyfile(h httpcaddyfile.Helper) (caddyhttp.MiddlewareHand
 					case "source":
 						if h.NextArg() {
 							source = h.Val()
+						}
+					case "source_base64":
+						if h.NextArg() {
+							src, err := base64.StdEncoding.DecodeString(h.Val())
+							if err != nil {
+								return nil, h.Errf("invalid source_base64: %v", err)
+							}
+							source = string(src)
 						}
 					case "timeout_ms":
 						if h.NextArg() {

@@ -34,7 +34,7 @@ Treat every tenant as a hostile client of the gateway, not as a trusted operator
 | Rule | Prevents |
 |---|---|
 | A policy the gateway can't run fails the transpile, or the deploy if it gets that far. It is never skipped or turned into a comment | TRN-02, TRN-07, AUTH-03, TRN-09, POL-07 |
-| A condition that can't be fully translated or evaluated fails the transpile, or never matches at runtime. It never matches everything, and is never treated as true | TRN-03, TRN-04, TRN-05, TRN-06, POL-05, POL-06 |
+| A condition that can't be fully translated or parsed fails the transpile, or the deploy. It is never skipped, never matches everything, and is never treated as true or false in its place | TRN-03, TRN-04, TRN-05, TRN-06, POL-05, POL-06 |
 | Unknown Caddyfile subdirectives are an error | AUTH-09 |
 | An empty allowlist denies everyone | SRV-03, AUTH-05 |
 | Errors from Firestore, JWKS, Secret Manager or any other dependency reject the request. A policy may not pass requests through on error | POL-10, POL-15, AUTH-06 |

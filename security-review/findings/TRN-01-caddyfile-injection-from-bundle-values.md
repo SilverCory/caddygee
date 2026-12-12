@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | bundle author whose bundle is transpiled and deployed by someone else's CI |
 | CWE | CWE-94 Improper Control of Generation of Code ('Code Injection') |
-| Status | Open |
+| Status | Fixed on release (every bundle value is quoted for the Caddyfile or the transpile fails naming the policy and field; `{$` refused; base paths, target URLs and header names validated) |
 
 ## Summary
 The Caddyfile emitter interpolates values from the bundle XML with `%s`, a backtick wrapper, or no quoting at all. A newline (`&#10;` in an attribute, or a literal newline in element text) or a backtick in a value ends the intended directive, and the following lines are parsed as new directives in the shared site block. A bundle that looks like a JWT key, a header name or a JavaScript file can add a route that takes over another tenant's base path. Values are also not protected against Caddy's adapt-time `{$ENV}` substitution, so any value can read the gateway's environment.

@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | unauthenticated internet client |
 | CWE | CWE-863 Incorrect Authorization |
-| Status | Open |
+| Status | Fixed on release (AND of one variable kept as AND, in a CEL expression when the fields can't hold it) |
 
 ## Summary
 `collect` handles `and` by collecting both sides into the same `CaddyMatcher`. Repeated path or method constraints are appended to one `Paths` or `Methods` list. Caddy ORs the values of one matcher, so `A and B` on the same variable becomes `A or B`, and the result reports no Unsupported warning. A flow meant for the intersection matches the union, and steals requests from the flows after it (Apigee runs only the first matching flow).

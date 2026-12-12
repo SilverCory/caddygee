@@ -4,14 +4,15 @@
 // Apigee condition syntax (simplified BNF):
 //
 //	expr     = or_expr
-//	or_expr  = and_expr ("or" and_expr)*
-//	and_expr = unary_expr ("and" unary_expr)*
+//	or_expr  = and_expr (("or" | "||") and_expr)*
+//	and_expr = unary_expr (("and" | "&&") unary_expr)*
 //	unary_expr = "not" unary_expr | "!" unary_expr | primary
 //	primary  = "(" expr ")" | comparison
 //	comparison = operand op operand
 //	operand  = variable | string_literal | number_literal
 //	op       = "=" | "!=" | ">" | "<" | ">=" | "<=" |
-//	           "MatchesPath" | "Matches" | "JavaRegex" | "~" | "~/"
+//	           "MatchesPath" | "Matches" | "JavaRegex" | "StartsWith" |
+//	           "~" | "~/" | "~~" | "=|"
 package condition
 
 import (
@@ -47,6 +48,9 @@ type Comparison struct {
 	Left  string // variable name, e.g. "request.verb"
 	Op    string // "=" | "!=" | "MatchesPath" | etc.
 	Right string // string or number literal (unquoted)
+	// Bare marks a variable used on its own as a boolean; the parser records
+	// it as Op "=" and Right "true".
+	Bare bool
 }
 
 func (Comparison) nodeTag() {}
@@ -58,7 +62,11 @@ func Parse(expr string) (Node, error) {
 	if expr == "" {
 		return nil, nil
 	}
-	p := &parser{tokens: tokenize(expr)}
+	tokens, err := tokenize(expr)
+	if err != nil {
+		return nil, err
+	}
+	p := &parser{tokens: tokens}
 	node, err := p.parseOr()
 	if err != nil {
 		return nil, err
@@ -71,7 +79,7 @@ func Parse(expr string) (Node, error) {
 
 // ---- tokenizer ----
 
-func tokenize(s string) []string {
+func tokenize(s string) ([]string, error) {
 	var tokens []string
 	i := 0
 	for i < len(s) {
@@ -90,6 +98,9 @@ func tokenize(s string) []string {
 				}
 				j++
 			}
+			if j >= len(s) {
+				return nil, fmt.Errorf("unterminated string literal at offset %d", i)
+			}
 			tokens = append(tokens, s[i:j+1])
 			i = j + 1
 			continue
@@ -97,7 +108,8 @@ func tokenize(s string) []string {
 		// two-char operators
 		if i+1 < len(s) {
 			two := s[i : i+2]
-			if two == "==" || two == "!=" || two == ">=" || two == "<=" || two == "~/" || two == "~~" || two == "=|" {
+			if two == "==" || two == "!=" || two == ">=" || two == "<=" || two == "~/" || two == "~~" || two == "=|" ||
+				two == "&&" || two == "||" {
 				tokens = append(tokens, two)
 				i += 2
 				continue
@@ -129,7 +141,7 @@ func tokenize(s string) []string {
 			i++
 		}
 	}
-	return tokens
+	return tokens, nil
 }
 
 // ---- recursive-descent parser ----
@@ -157,7 +169,7 @@ func (p *parser) parseOr() (Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	for strings.EqualFold(p.peek(), "or") {
+	for strings.EqualFold(p.peek(), "or") || p.peek() == "||" {
 		p.consume()
 		right, err := p.parseAnd()
 		if err != nil {
@@ -173,7 +185,7 @@ func (p *parser) parseAnd() (Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	for strings.EqualFold(p.peek(), "and") {
+	for strings.EqualFold(p.peek(), "and") || p.peek() == "&&" {
 		p.consume()
 		right, err := p.parseUnary()
 		if err != nil {
@@ -222,24 +234,51 @@ func isOperator(t string) bool {
 	return false
 }
 
+// isStructural reports whether t is a token that can't be an operand.
+func isStructural(t string) bool {
+	switch strings.ToLower(t) {
+	case "(", ")", "&&", "||", "!", "and", "or", "not":
+		return true
+	}
+	return isOperator(t)
+}
+
 func (p *parser) parseComparison() (Node, error) {
 	left := p.consume()
 	if left == "" {
 		return nil, fmt.Errorf("unexpected end of expression")
 	}
+	if isStructural(left) || left[0] == '"' || left[0] == '\'' {
+		return nil, fmt.Errorf("expected a variable name, got %q", left)
+	}
 	op := p.peek()
 	if !isOperator(op) {
 		// Boolean variable reference (e.g. "request.header.exists")
-		return Comparison{Left: left, Op: "=", Right: "true"}, nil
+		return Comparison{Left: left, Op: "=", Right: "true", Bare: true}, nil
 	}
 	p.consume() // consume operator
 	right := p.consume()
-	if right == "" {
+	if right == "" || isStructural(right) {
 		return nil, fmt.Errorf("expected right-hand operand after %q", op)
 	}
-	// Strip surrounding quotes from string literals.
+	// Strip surrounding quotes from string literals and unescape them.
 	if len(right) >= 2 && (right[0] == '"' || right[0] == '\'') {
-		right = right[1 : len(right)-1]
+		right = unescapeLiteral(right[1 : len(right)-1])
 	}
 	return Comparison{Left: left, Op: op, Right: right}, nil
+}
+
+// unescapeLiteral removes the backslash from each \x pair in a string literal.
+func unescapeLiteral(s string) string {
+	if !strings.Contains(s, `\`) {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
 }
