@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | Unauthenticated internet client |
 | CWE | CWE-770 Allocation of Resources Without Limits or Throttling |
-| Status | Open |
+| Status | Fixed on release (API key, app, developer and product caches are LRU-bounded; not-found entries live 10s in their own smaller budget) |
 
 ## Summary
 Every unknown key causes one Firestore `Get` and inserts a negative entry into `keyCache`. `ttlCache` evicts an entry only when the same key is looked up again after it expires. Random keys are never looked up again, so their entries stay until the next config reload. Each entry takes about 200 bytes of heap.

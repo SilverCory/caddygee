@@ -113,7 +113,6 @@ func authBearer(tok string) *http.Request {
 // --- AUTH-04 ---------------------------------------------------------------
 
 func TestSecurity_AUTH04_NegativeKeyCacheIsBounded(t *testing.T) {
-	securitytest.Open(t, "AUTH-04")
 	c := newTTLCache[apiKeyDoc](5 * time.Minute)
 	var before, after runtime.MemStats
 	runtime.GC()
