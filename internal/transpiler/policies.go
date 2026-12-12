@@ -139,10 +139,19 @@ func (mc *mapCtx) step(step apigee.Step, phase string) Handler {
 		return nil
 	}
 	if step.Condition != "" {
-		return ConditionalHandler{Condition: normaliseCondition(step.Condition), Inner: h}
+		cond := normaliseCondition(step.Condition)
+		// when evaluates a response step's condition before the upstream is
+		// called, so it can't see the response.
+		if phase == "response" && responseVarPattern.MatchString(cond) {
+			mc.unsupported[name] = fmt.Errorf("response step condition %q reads the response, which the gateway can't evaluate before the upstream is called", cond)
+			return nil
+		}
+		return ConditionalHandler{Condition: cond, Inner: h}
 	}
 	return h
 }
+
+var responseVarPattern = regexp.MustCompile(`(?i)(^|[^A-Za-z0-9_.])(response|message|error)\.`)
 
 // err reports every policy the gateway can't run and every Step that names
 // no policy.

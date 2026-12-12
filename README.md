@@ -110,7 +110,7 @@ Converts an Apigee `apiproxy/` bundle to Caddyfile.
 | `--cloud-run` | false | Emit Cloud Run global options block and server directives |
 | `--skip-policy <name>` | none | Drop the named policy when the gateway has no module for its type; repeatable. Security policy types (OAuthV2, VerifyAPIKey, AccessControl, threat protection and similar) can't be skipped. Skipped policies are listed in a `# skipped:` comment |
 
-Transpile fails, listing every problem, rather than drop anything it can't translate exactly: an unsupported policy, a Step naming no policy, two policies with one name, a flow condition it can't express, or a value Caddyfile can't carry. See [Transpiler pipeline](docs/dev/transpiler.md#failing-closed).
+Transpile fails, listing every problem, rather than drop anything it can't translate exactly: an unsupported policy, a Step naming no policy, two policies with one name, a flow condition it can't express, a step it can't run in its flow's phase, or a value Caddyfile can't carry. See [Transpiler pipeline](docs/dev/transpiler.md#failing-closed).
 
 ### `caddygee-cli merge`
 

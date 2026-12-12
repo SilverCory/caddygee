@@ -9,7 +9,7 @@
 | Affects | fix/preflow-scope (PostFlow behaviour); master and all branches (dropped steps) |
 | Attacker | unauthenticated internet client |
 | CWE | CWE-636 Not Failing Securely ('Failing Open') |
-| Status | Open |
+| Status | Fixed on release (TargetEndpoint flows and all response steps are mapped in Apigee order, PostFlow runs on flow-matched requests, and inexpressible steps fail the transpile) |
 
 ## Summary
 Only `ProxyEndpoint.PreFlow.Request`, each Flow's Request/Response and `ProxyEndpoint.PostFlow.Request` are mapped. Everything else in the bundle is ignored without a warning:
