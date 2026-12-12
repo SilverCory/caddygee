@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | unauthenticated internet client, depending on the proxy's conditions |
 | CWE | CWE-697 Incorrect Comparison |
-| Status | Open |
+| Status | Fixed on release (same parser as TRN-06: C-style and/or, symbolic and word operators, case-sensitive =, := for case-insensitive, quoted literals kept by the Caddyfile parser, request.queryparam/uri/querystring and client.ip resolved) |
 
 ## Summary
 `evalCondition` discards the unparsed remainder of an expression and never reports a parse error. Any syntax it does not know is either dropped or turned into a truthiness check on the left variable. Several valid Apigee forms therefore evaluate to a different result than in Apigee, in both the fail-open and fail-closed direction, with no warning at transpile, deploy or run time.
@@ -19,7 +19,7 @@ Observed results (request `GET /orders/v1/admin/users`, no `x` header):
 
 | Condition | Apigee | caddygee | Why |
 |---|---|---|---|
-| `request.verb = "POST" \|\| request.verb = "GET"` | true | false | `\|\|` not recognised; rest dropped |
+| `request.verb = "POST" || request.verb = "GET"` | true | false | `\|\|` not recognised; rest dropped |
 | `request.header.x = "1" && request.verb = "POST"` | false | false | only first clause evaluated |
 | `request.verb = "GET" && request.header.x = "1"` | false | **true** | second clause dropped |
 | `proxy.pathsuffix ~~ "/admin.*"` (JavaRegex) | regex | true if path non-empty | unknown op → boolean of left var |

@@ -7,14 +7,11 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
-
-	"caddygee/internal/securitytest"
 )
 
 // A PreFlow step conditioned on proxy.pathsuffix must see the path after the
 // base path, as in Apigee, so a guard on /admin/** blocks /<base>/admin/....
 func TestSecurity_POL01_PreFlowPathSuffixExcludesBasePath(t *testing.T) {
-	securitytest.Open(t, "POL-01")
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		io.WriteString(w, "backend saw "+r.URL.Path)
 	}))

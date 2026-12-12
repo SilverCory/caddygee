@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | unauthenticated internet client (against a proxy whose condition has two or more `**`) |
 | CWE | CWE-1333 Inefficient Regular Expression Complexity |
-| Status | Open |
+| Status | Fixed on release (MatchesPath and Matches use a non-recursive greedy wildcard matcher, O(path x pattern)) |
 
 ## Summary
 `globMatch` handles `**` by retrying the rest of the pattern at every position of the remaining path, recursively. Each additional `**` multiplies the cost by the path length. With a condition such as `proxy.pathsuffix MatchesPath "/**/items/**/export"` a client sends a long path that almost matches, and one request takes seconds of CPU on the shared gateway.

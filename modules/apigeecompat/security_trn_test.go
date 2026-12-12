@@ -20,7 +20,6 @@ import (
 // ---------------------------------------------------------------------------
 
 func TestSecurity_TRN06_UnknownOperatorNotTruthy(t *testing.T) {
-	securitytest.Open(t, "TRN-06")
 	r := httptest.NewRequest("GET", "/admin/users", nil)
 	for _, expr := range []string{
 		`proxy.pathsuffix ~~ "^/public/.*"`,
@@ -39,7 +38,6 @@ func TestSecurity_TRN06_UnknownOperatorNotTruthy(t *testing.T) {
 }
 
 func TestSecurity_TRN06_BooleanOperatorsNotIgnored(t *testing.T) {
-	securitytest.Open(t, "TRN-06")
 	r := httptest.NewRequest("GET", "/x", nil) // no x-internal header
 	if apigeecompat.EvalCondition(`request.verb = "GET" && request.header.x-internal = "1"`, r, nil) {
 		t.Errorf(`"GET && x-internal = 1" is true without the header: && and its right side were ignored`)
@@ -53,7 +51,6 @@ func TestSecurity_TRN06_BooleanOperatorsNotIgnored(t *testing.T) {
 }
 
 func TestSecurity_TRN06_EqualsIsCaseSensitive(t *testing.T) {
-	securitytest.Open(t, "TRN-06")
 	r := httptest.NewRequest("GET", "/x", nil)
 	r.Header.Set("X-Role", "ADMIN")
 	if apigeecompat.EvalCondition(`request.header.x-role = "admin"`, r, nil) {
@@ -92,7 +89,6 @@ func trnFindKey(v any, key string, fn func(parent map[string]any)) {
 }
 
 func TestSecurity_TRN06_CaddyfileKeepsQuotedLiterals(t *testing.T) {
-	securitytest.Open(t, "TRN-06")
 	cfg := trnAdaptSite(t, "\troute {\n\t\twhen request.header.x-mode = \"a b\" {\n\t\t\traise_fault {\n\t\t\t\tstatus_code 401\n\t\t\t}\n\t\t}\n\t}")
 	var cond string
 	trnFindKey(cfg, "condition", func(p map[string]any) { cond, _ = p["condition"].(string) })
@@ -107,14 +103,13 @@ func TestSecurity_TRN06_CaddyfileKeepsQuotedLiterals(t *testing.T) {
 // parsed (a complete comparison followed by another operator) and checks the
 // evaluator never returns true for it, with or without NOT around it.
 func FuzzWhenMalformedConditionNeverTrue(f *testing.F) {
-	securitytest.Open(f, "TRN-06")
 	f.Add(uint8(0), "GET", uint8(0), uint8(0), "x", uint8(0), "/a")
 	f.Add(uint8(1), "/admin/users", uint8(1), uint8(1), "/public/.*", uint8(1), "/admin/users")
 	f.Add(uint8(2), "1", uint8(2), uint8(2), "y", uint8(2), "/")
 	f.Fuzz(func(t *testing.T, v uint8, lit string, op1, op2 uint8, lit2 string, wrap uint8, path string) {
 		vars := []string{"request.verb", "proxy.pathsuffix", "request.header.x-a"}
 		ops := []string{"=", "!=", "~~", "JavaRegex", "MatchesPath", "=|", "StartsWith", ">", ":=", "&&", "||"}
-		if strings.ContainsAny(lit+lit2, "\"\\") || !strings.HasPrefix(path, "/") || strings.ContainsAny(path, " ?#%\x00\r\n\t") {
+		if strings.ContainsAny(lit+lit2, "\"\\") || !strings.HasPrefix(path, "/") || strings.ContainsAny(path, " ?#%\x7f") || strings.IndexFunc(path, func(c rune) bool { return c < 0x20 }) >= 0 {
 			return
 		}
 		cmp := vars[int(v)%len(vars)] + " " + []string{"=", "!=", "MatchesPath", "StartsWith"}[int(op1)%4] + ` "` + lit + `"`
@@ -165,7 +160,6 @@ func TestSecurity_TRN09_WhenKeepsKVMMapName(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestSecurity_TRN12_GlobMatchBoundedOnLongPath(t *testing.T) {
-	securitytest.Open(t, "TRN-12")
 	path := "/" + strings.Repeat("a/", 16000) // 32 KB, well under Go's 1 MB header limit
 	r := httptest.NewRequest("GET", "http://example.com"+path, nil)
 	start := time.Now()

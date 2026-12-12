@@ -9,7 +9,7 @@
 | Affects | fix/preflow-scope (on master PreFlow does not run at all, K-1) |
 | Attacker | unauthenticated internet client |
 | CWE | CWE-863 Incorrect Authorization |
-| Status | Open |
+| Status | Fixed on release (flow_state takes the base path from the transpiler and fixes cleaned request.path and proxy.pathsuffix (base path removed) at request start) |
 
 ## Summary
 `resolveVar` maps `proxy.pathsuffix` and `request.path` both to `r.URL.Path`. The K-1 fix places PreFlow steps in the endpoint route before `uri strip_prefix <base>`, which only runs inside each flow subroute. In PreFlow, `proxy.pathsuffix` is therefore `/orders/v1/admin/users` instead of Apigee's `/admin/users`, and any PreFlow step conditioned on `proxy.pathsuffix MatchesPath "/admin/**"` (or `= "/x"`, `StartsWith`) never fires. A guard such as a RaiseFault that blocks admin paths fails open.

@@ -230,7 +230,7 @@ func emitRouteBlocks(b *strings.Builder, routes []*Route, indent string) {
 func emitHandler(b *strings.Builder, h Handler, indent string) {
 	switch v := h.(type) {
 	case FlowStateHandler:
-		fmt.Fprintf(b, "%sflow_state\n", indent)
+		emitFlowState(b, v, indent)
 
 	case PolicyHandler:
 		shortName := moduleShortName(v.Module)
@@ -577,4 +577,12 @@ func isUnsupportedPolicy(h Handler) bool {
 func jsonStringLiteral(s string) string {
 	b, _ := json.Marshal(s)
 	return string(b)
+}
+
+func emitFlowState(b *strings.Builder, v FlowStateHandler, indent string) {
+	if v.BasePath == "" {
+		fmt.Fprintf(b, "%sflow_state\n", indent)
+		return
+	}
+	fmt.Fprintf(b, "%sflow_state {\n%s\tbase_path %s\n%s}\n", indent, indent, jsonStringLiteral(v.BasePath), indent)
 }

@@ -50,7 +50,7 @@ The parser reads the root XML to locate endpoints and policies, then cross-refer
    - Response-phase handlers (from `flow.Response.Steps`) placed **before** the terminal handlers
    - Target handlers (google_auth + reverse_proxy) as the terminal handlers
 
-**Why one route per endpoint:** Caddy sorts top-level routes by their matchers, putting unmatched routes last. A separate PreFlow route would run after the flow route had already proxied the request, so its policies would never run; it would also apply to every proxy on the gateway. Nested routes keep their written order and stay inside the endpoint's base path. Nested routes must not start with `flow_state`, which would reset the flow variables the PreFlow set.
+**Why one route per endpoint:** Caddy sorts top-level routes by their matchers, putting unmatched routes last. A separate PreFlow route would run after the flow route had already proxied the request, so its policies would never run; it would also apply to every proxy on the gateway. Nested routes keep their written order and stay inside the endpoint's base path. Nested routes must not start with `flow_state`, which would reset the flow variables the PreFlow set. The endpoint's `flow_state` carries the base path, so `proxy.pathsuffix` excludes it in the PreFlow as well as inside flows, where `uri strip_prefix` has already removed it from the URL.
 
 **Route ordering note:** Caddy executes handlers in the order they appear in a `route` block. Response-phase handlers must be placed before `reverse_proxy` because `reverse_proxy` is terminal — execution doesn't return from it. A response-phase `assign_message` handler wraps the `ResponseWriter` and intercepts the response as it flows back.
 
@@ -133,7 +133,9 @@ Example fragment for a proxy at `/orders` that checks a key in PreFlow:
 	}
 
 	route @orders__endpoint_default {
-		flow_state
+		flow_state {
+			base_path "/orders"
+		}
 		verify_api_key {
 			api_key_ref request.header.x-api-key
 			policy_name CheckKey
