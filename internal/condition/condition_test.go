@@ -1,6 +1,7 @@
 package condition_test
 
 import (
+	"strings"
 	"testing"
 
 	"caddygee/internal/condition"
@@ -98,8 +99,8 @@ func TestMatcher_VerbMethod(t *testing.T) {
 func TestMatcher_PathSuffix(t *testing.T) {
 	node, _ := condition.Parse(`proxy.pathsuffix MatchesPath "/users/*"`)
 	m := condition.ToCaddyMatcher(node)
-	if len(m.Paths) != 1 || m.Paths[0] != "/users/*" {
-		t.Errorf("paths: %v", m.Paths)
+	if m.PathRegexp != `^/users/[^/]*$` {
+		t.Errorf("path_regexp: %q", m.PathRegexp)
 	}
 }
 
@@ -109,8 +110,8 @@ func TestMatcher_AndVerbPath(t *testing.T) {
 	if len(m.Methods) != 1 || m.Methods[0] != "GET" {
 		t.Errorf("methods: %v", m.Methods)
 	}
-	if len(m.Paths) != 1 || m.Paths[0] != "/users" {
-		t.Errorf("paths: %v", m.Paths)
+	if m.PathRegexp != `^/users$` {
+		t.Errorf("path_regexp: %q", m.PathRegexp)
 	}
 	if len(m.Unsupported) != 0 {
 		t.Errorf("unexpected unsupported: %v", m.Unsupported)
@@ -125,11 +126,11 @@ func TestMatcher_HeaderComparison(t *testing.T) {
 	}
 }
 
-func TestMatcher_OrUnsupported(t *testing.T) {
+func TestMatcher_OrOfMethods(t *testing.T) {
 	node, _ := condition.Parse(`request.verb = "GET" or request.verb = "HEAD"`)
 	m := condition.ToCaddyMatcher(node)
-	if len(m.Unsupported) == 0 {
-		t.Error("expected unsupported entry for OR condition")
+	if len(m.Unsupported) != 0 || strings.Join(m.Methods, " ") != "GET HEAD" || m.NegateMethods {
+		t.Errorf("methods: %v negate=%v unsupported=%v", m.Methods, m.NegateMethods, m.Unsupported)
 	}
 }
 
@@ -154,19 +155,19 @@ func TestMatcher_JavaRegex(t *testing.T) {
 		t.Fatalf("unexpected parse error: %v", err)
 	}
 	m := condition.ToCaddyMatcher(node)
-	if len(m.Unsupported) == 0 {
-		t.Error("expected unsupported entry for JavaRegex condition")
+	if len(m.Unsupported) != 0 || m.PathRegexp != `^(?:/users/[0-9]+)$` {
+		t.Errorf("path_regexp: %q unsupported=%v", m.PathRegexp, m.Unsupported)
 	}
 }
 
-func TestMatcher_NotUnsupported(t *testing.T) {
+func TestMatcher_NotMethod(t *testing.T) {
 	node, err := condition.Parse(`not request.verb = "DELETE"`)
 	if err != nil {
 		t.Fatalf("unexpected parse error: %v", err)
 	}
 	m := condition.ToCaddyMatcher(node)
-	if len(m.Unsupported) == 0 {
-		t.Error("expected unsupported entry for NOT condition")
+	if len(m.Unsupported) != 0 || !m.NegateMethods || strings.Join(m.Methods, " ") != "DELETE" {
+		t.Errorf("methods: %v negate=%v unsupported=%v", m.Methods, m.NegateMethods, m.Unsupported)
 	}
 }
 
@@ -195,8 +196,8 @@ func TestMatcher_NotPath(t *testing.T) {
 	if len(m.Unsupported) != 0 {
 		t.Errorf("unexpected unsupported: %v", m.Unsupported)
 	}
-	if len(m.ExcludePaths) != 1 || m.ExcludePaths[0] != "/docs/*" {
-		t.Errorf("exclude_paths: got %v, want [\"/docs/*\"]", m.ExcludePaths)
+	if len(m.NotPathRegexps) != 1 || m.NotPathRegexps[0] != `^/docs/[^/]*$` {
+		t.Errorf("not path_regexp: got %q", m.NotPathRegexps)
 	}
 }
 
@@ -209,11 +210,11 @@ func TestMatcher_NotPathAnd(t *testing.T) {
 	if len(m.Unsupported) != 0 {
 		t.Errorf("unexpected unsupported: %v", m.Unsupported)
 	}
-	if len(m.ExcludePaths) != 2 {
-		t.Fatalf("exclude_paths: got %v, want 2 entries", m.ExcludePaths)
+	if len(m.NotPathRegexps) != 2 {
+		t.Fatalf("exclude_paths: got %v, want 2 entries", m.NotPathRegexps)
 	}
-	if m.ExcludePaths[0] != "/docs/*" || m.ExcludePaths[1] != "/openapi.json" {
-		t.Errorf("exclude_paths: got %v", m.ExcludePaths)
+	if m.NotPathRegexps[0] != `^/docs/[^/]*$` || m.NotPathRegexps[1] != `^/openapi\.json$` {
+		t.Errorf("exclude_paths: got %v", m.NotPathRegexps)
 	}
 }
 
@@ -226,24 +227,21 @@ func TestMatcher_NotOrPaths(t *testing.T) {
 	if len(m.Unsupported) != 0 {
 		t.Errorf("unexpected unsupported: %v", m.Unsupported)
 	}
-	if len(m.ExcludePaths) != 2 {
-		t.Fatalf("exclude_paths: got %v, want 2 entries", m.ExcludePaths)
+	if len(m.NotPathRegexps) != 2 {
+		t.Fatalf("exclude_paths: got %v, want 2 entries", m.NotPathRegexps)
 	}
 }
 
-// --- environment.name silent drop tests ---
+// --- environment.name tests ---
 
-func TestMatcher_EnvironmentNameDropped(t *testing.T) {
+func TestMatcher_EnvironmentNameRefused(t *testing.T) {
 	node, err := condition.Parse(`environment.name = "preview"`)
 	if err != nil {
 		t.Fatalf("unexpected parse error: %v", err)
 	}
 	m := condition.ToCaddyMatcher(node)
-	if len(m.Unsupported) != 0 {
-		t.Errorf("environment.name should be silently dropped, got unsupported: %v", m.Unsupported)
-	}
-	if len(m.Methods) != 0 || len(m.Paths) != 0 {
-		t.Error("environment.name should produce empty matcher")
+	if len(m.Unsupported) == 0 {
+		t.Errorf("environment.name in a flow condition must be refused, got %v", m.MatcherSet())
 	}
 }
 
@@ -253,11 +251,8 @@ func TestMatcher_EnvironmentNameWithPath(t *testing.T) {
 		t.Fatalf("unexpected parse error: %v", err)
 	}
 	m := condition.ToCaddyMatcher(node)
-	if len(m.Unsupported) != 0 {
-		t.Errorf("unexpected unsupported: %v", m.Unsupported)
-	}
-	if len(m.Paths) != 1 || m.Paths[0] != "/v1/foo" {
-		t.Errorf("paths: got %v, want [\"/v1/foo\"]", m.Paths)
+	if len(m.Unsupported) == 0 {
+		t.Errorf("environment.name in a flow condition must be refused, got %v", m.MatcherSet())
 	}
 }
 
@@ -303,8 +298,8 @@ func TestMatcher_NotPathsWithNegatedHeaderStartsWith(t *testing.T) {
 	if len(m.Unsupported) != 0 {
 		t.Errorf("unexpected unsupported: %v", m.Unsupported)
 	}
-	if len(m.ExcludePaths) != 2 {
-		t.Errorf("exclude_paths: got %v, want 2 entries", m.ExcludePaths)
+	if len(m.NotPathRegexps) != 2 {
+		t.Errorf("exclude_paths: got %v, want 2 entries", m.NotPathRegexps)
 	}
 	want := "^Bearer"
 	if m.NegateHeaderRegexp["Authorization"] != want {
@@ -337,10 +332,20 @@ func TestMatcher_PositiveHeaderMatchesWithNotPath(t *testing.T) {
 	if len(m.Unsupported) != 0 {
 		t.Errorf("unexpected unsupported: %v", m.Unsupported)
 	}
-	if len(m.ExcludePaths) != 1 || m.ExcludePaths[0] != "/health" {
-		t.Errorf("exclude_paths: got %v", m.ExcludePaths)
+	if len(m.NotPathRegexps) != 1 || m.NotPathRegexps[0] != `^/health$` {
+		t.Errorf("exclude_paths: got %v", m.NotPathRegexps)
 	}
 	if m.HeaderRegexp["Authorization"] != "^Bearer .*$" {
 		t.Errorf("header_regexp: got %q", m.HeaderRegexp["Authorization"])
+	}
+}
+
+func TestParse_LiteralEscapes(t *testing.T) {
+	node, err := condition.Parse(`request.header.x = "a\"b\\c"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := node.(condition.Comparison).Right; got != `a"b\c` {
+		t.Errorf("literal = %q, want %q", got, `a"b\c`)
 	}
 }

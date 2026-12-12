@@ -31,7 +31,7 @@ The parser reads the root XML to locate endpoints and policies, then cross-refer
 - Reads each proxy endpoint XML into `ProxyEndpoint` structs
 - Reads each target endpoint XML into `TargetEndpoint` structs
 - Reads each policy XML by element name (e.g. `<AssignMessage>`) into the matching struct field on `Policy`
-- Policies are stored in `Bundle.Policies` keyed by their `name` attribute
+- Policies are stored in `Bundle.Policies` keyed by their `name` attribute. Two files with the same name fail the parse, as they do in Apigee
 
 **Adding support for a new policy XML element:** add a struct to `types.go` and a case in the `parsePolicy` switch in `parser.go`.
 
@@ -94,23 +94,74 @@ type Options struct {
     TrustedProxies []string // CIDR ranges for trusted_proxies static
     AdminAddress   string   // Caddy admin API address (default "localhost:2019")
     MatcherPrefix  string   // prefix for all named matchers
+    SkipPolicies   []string // unsupported, non-security policies to drop
 }
 ```
 
 ## Condition Translation (`internal/condition/`)
 
-Apigee flow conditions like `(request.verb = "GET") AND (request.header.X-Api-Key NotEquals "")` are translated to Caddy matchers.
+A flow's `<Condition>` decides which flow's policies run, so the translator either reproduces it exactly or fails the transpile with an error that shows the condition. It never drops part of a condition.
 
-The translator maps common Apigee variable references:
+`condition.Translate(node, basePath)` turns the condition into negation normal form. Each conjunct that fits a named-matcher field goes there; the rest become one [CEL `expression`](https://caddyserver.com/docs/caddyfile/matchers#expression) in the same matcher.
 
 | Apigee | Caddy matcher |
 |---|---|
-| `request.verb = "GET"` | `method GET` |
-| `request.path ~~ "/v1/users.*"` | `path /v1/users*` |
-| `request.header.X-Foo NotEquals ""` | `header X-Foo *` |
-| `request.header.Authorization ~~ "Bearer .*"` | `header_regexp Authorization "Bearer .*"` |
+| `request.verb = "GET"`, `!=`, `~~ "^(GET\|HEAD)$"` | `method GET` / `not method GET` |
+| `(request.verb = "POST") or (request.verb = "DELETE")` | `method POST DELETE` |
+| `proxy.pathsuffix MatchesPath "/items/*"` | `path_regexp "^(?i:/orders)/items/[^/]*$"` |
+| `proxy.pathsuffix =`, `StartsWith`, `Matches`, `JavaRegex` | `path_regexp`, anchored |
+| `request.path ...` | `path_regexp` on the full path, without the base path |
+| `request.header.X = "v"` | `header X "v"`, or `header_regexp` when the value holds `*`, braces or quotes |
+| `request.header.X != null` / `= null` | `header X *` / `not header X *` |
+| `request.header.X Matches`, `StartsWith`, `JavaRegex` | `header_regexp` |
+| `request.queryparam.q = "v"` | `expression "({http.request.uri.query.q} == 'v')"` |
+| OR across variables, a repeated variable under AND, NOT of a compound | `expression` using `method()`, `path_regexp()`, `header_regexp()` |
 
-Conditions that cannot be translated are emitted as `# WARNING:` comments and do not affect routing. The transpiler continues; the route matches everything (or uses the partially-translated matchers).
+Path semantics:
+
+| Rule | Why |
+|---|---|
+| `*` matches within one path segment, `**` across any number | Apigee MatchesPath. Caddy's `path` glob differs, so it is never used for flow conditions |
+| The path after the base path is matched case-sensitively; the base path itself case-insensitively | Apigee compares paths case-sensitively; the endpoint route's `path` matcher is case-insensitive |
+| `path_regexp` runs on Caddy's cleaned path | Doubled slashes and `..` can't steer a request past a flow |
+| Every pattern is an RE2 regexp | Matching time is linear in the path length, whatever the glob |
+| `JavaRegex` must compile as RE2 and may only anchor at its ends | Java-only syntax and inner anchors fail the transpile |
+
+These fail the transpile: `environment.name` (a matcher can't read flow variables, and the deploy server refuses `{env.*}`; use a step condition or RouteRule), other variables (`request.content`, `client.ip`, flow variables), a variable used alone as a boolean, `>`/`<` comparisons, `null` comparisons on query parameters, and header or query names outside `[A-Za-z0-9_.-]`.
+
+`condition.MatchesPathRegexp` exposes the glob translation for the runtime `when` evaluator.
+
+## Failing closed
+
+`Transpile` collects every problem in the bundle and reports them together. Nothing is emitted as a comment in place of a policy or condition.
+
+| Problem | Result | Override |
+|---|---|---|
+| Policy type with no gateway module | Error naming the policy and type | `--skip-policy <name>`, unless the type is in the never-skip list |
+| Never-skip type: authentication, authorisation, threat protection, rate limits, `FlowCallout`, code callouts (see `neverSkipTypes` in `policies.go`) | Error | None |
+| Step naming no policy | Error | None |
+| Two policy files with the same `name` | Parse error | None |
+| `Javascript` whose resource can't be read | Error | None |
+| Flow condition not translatable exactly | Error showing the condition | None |
+| Base path outside `/[A-Za-z0-9._~-]` segments | Error | None |
+| Target URL not `http(s)://host[:port]` | Error | None |
+| Policy name outside Apigee's `[A-Za-z0-9._$% -]` | Error | None |
+| Bundle value Caddyfile can't carry | Error naming the policy and field | None |
+
+### Writing bundle values into the Caddyfile
+
+The emitter writes every bundle value through one quoting helper, `caddyfileToken`, so a value is always exactly one token and reaches the module unchanged.
+
+| Value | Written as |
+|---|---|
+| Only `[A-Za-z0-9._~:/=+,@%*-]` | Bare, where the field allowed bare values before |
+| One line, no `\"` | `"..."` with `"` escaped as `\"` |
+| Several lines, or a `\"`, and no backtick | `` `...` `` |
+| Several lines and a backtick, no `\"` | `"..."` across lines |
+| `{$` anywhere, control characters, invalid UTF-8 | Refused: Caddy expands `{$VAR}` from its environment before parsing and has no escape for it |
+| Both a backtick and `\"` | Refused, except JavaScript source, which falls back to `source_base64` |
+
+Fields with their own syntax are validated instead of quoted: header names (RFC 9110 tokens), matcher header names, target URLs and base paths. The first argument of a directive may not start with `/` or `@` or be `*`, which Caddy would read as a request matcher. Step conditions go to `when` as one quoted token.
 
 ## Caddyfile Fragment Contract
 
@@ -129,7 +180,7 @@ Example fragment for a proxy at `/orders` that checks a key in PreFlow:
 	}
 	@orders_get_order {
 		method GET
-		path /orders/items/*
+		path_regexp "^(?i:/orders)/items/[^/]*$"
 	}
 
 	route @orders__endpoint_default {

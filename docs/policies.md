@@ -154,7 +154,7 @@ when request.verb = "POST" AND proxy.pathsuffix = "/graphql" {
 }
 ```
 
-The condition is the bare arguments to `when` — no surrounding quotes needed.
+The condition is the arguments to `when`, joined with spaces. The transpiler writes it as one quoted token, so string literals keep their quotes.
 
 ---
 
@@ -340,6 +340,7 @@ js_callout MyScript {
 | Subdirective | Description |
 |---|---|
 | `source <string>` | Inline JavaScript source (**required**) |
+| `source_base64 <string>` | The source, base64-encoded. The transpiler uses it when no Caddyfile quoting can carry the source |
 | `timeout_ms <int>` | Execution timeout in milliseconds (default: 200) |
 | `lib_dir <path>` | Directory of shared `.js` library files pre-loaded into every runtime |
 

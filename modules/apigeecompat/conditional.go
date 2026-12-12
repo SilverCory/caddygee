@@ -1,6 +1,7 @@
 package apigeecompat
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -637,6 +638,14 @@ func parseConditionalCaddyfile(h httpcaddyfile.Helper) (caddyhttp.MiddlewareHand
 					case "source":
 						if h.NextArg() {
 							source = h.Val()
+						}
+					case "source_base64":
+						if h.NextArg() {
+							src, err := base64.StdEncoding.DecodeString(h.Val())
+							if err != nil {
+								return nil, h.Errf("invalid source_base64: %v", err)
+							}
+							source = string(src)
 						}
 					case "timeout_ms":
 						if h.NextArg() {

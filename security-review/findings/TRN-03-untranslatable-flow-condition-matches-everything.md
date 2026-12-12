@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | unauthenticated internet client |
 | CWE | CWE-863 Incorrect Authorization |
-| Status | Open |
+| Status | Fixed on release (flow conditions translate exactly, using CEL expressions for OR, NOT and query parameters, or fail the transpile) |
 
 ## Summary
 Apigee runs only the first Flow whose condition is true, so a broader flow placed earlier steals requests from a later one. The translator drops any sub-expression it can't express, and keeps whatever is left as the matcher. If nothing is left, the flow is emitted as a bare `route {}` that matches every request under the base path. The `# WARNING` comments are also suppressed in that case. A "public" flow with a JavaRegex, `&&`, query-parameter or NOT condition therefore swallows the authenticated flows after it.

@@ -289,7 +289,6 @@ func trnCheckNoInjection(t *testing.T, name string, b trnBundle) {
 }
 
 func TestSecurity_TRN01_BundleValuesCannotAddRoutes(t *testing.T) {
-	securitytest.Open(t, "TRN-01")
 	// Each vector reopens a block of the kind its value sits in, so that the
 	// remainder of the emitted directive still parses.
 	cases := map[string]trnBundle{
@@ -322,7 +321,6 @@ MIIBIjAN` + "`\npolicy_name VJ" + trnInjectedLines + "verify_jwt {\nalgorithm RS
 }
 
 func TestSecurity_TRN01_JSTemplateLiteralSourceRoundTrips(t *testing.T) {
-	securitytest.Open(t, "TRN-01")
 	src := "var who = context.getVariable('x');\ncontext.setVariable('greeting', `hello ${who}`);"
 	frag, err := trnFragment(t, trnWriteBundle(t, trnBundle{
 		Base:     "/orders",
@@ -350,7 +348,6 @@ func TestSecurity_TRN01_JSTemplateLiteralSourceRoundTrips(t *testing.T) {
 }
 
 func TestSecurity_TRN01_EnvPlaceholderInBundleValueNotExpanded(t *testing.T) {
-	securitytest.Open(t, "TRN-01")
 	const secret = "trn01-gateway-secret-5c1d"
 	t.Setenv("TRN01_GATEWAY_SECRET", secret)
 	frag, err := trnFragment(t, trnWriteBundle(t, trnBundle{
@@ -378,7 +375,6 @@ func TestSecurity_TRN01_EnvPlaceholderInBundleValueNotExpanded(t *testing.T) {
 // endpoint route, inside the base path, with no upstream the bundle didn't
 // name and no gateway environment value.
 func FuzzBundleValueCannotEscapeDirective(f *testing.F) {
-	securitytest.Open(f, "TRN-01")
 	const secret = "trn01-fuzz-secret-9e2b"
 	os.Setenv("TRN01_FUZZ_SECRET", secret)
 	seeds := []string{
@@ -500,7 +496,6 @@ func xmlEscape(s string) string {
 // ---------------------------------------------------------------------------
 
 func TestSecurity_TRN02_UnsupportedOrMissingPolicyFailsTranspile(t *testing.T) {
-	securitytest.Open(t, "TRN-02")
 	cases := map[string]string{
 		"OAuthV2":              `<OAuthV2 name="P"><Operation>VerifyAccessToken</Operation></OAuthV2>`,
 		"BasicAuthentication":  `<BasicAuthentication name="P"><Operation>Decode</Operation></BasicAuthentication>`,
@@ -545,7 +540,6 @@ func trnFindRoute(routes []*transpiler.Route, name string) *transpiler.Route {
 }
 
 func TestSecurity_TRN03_UntranslatableFlowConditionRefused(t *testing.T) {
-	securitytest.Open(t, "TRN-03")
 	conds := []string{
 		`proxy.pathsuffix JavaRegex "^/public/.*"`,
 		`proxy.pathsuffix ~~ "^/public/.*"`,
@@ -590,7 +584,6 @@ func TestSecurity_TRN03_UntranslatableFlowConditionRefused(t *testing.T) {
 }
 
 func TestSecurity_TRN03_DroppedORBranchDoesNotBypassFlow(t *testing.T) {
-	securitytest.Open(t, "TRN-03")
 	be := newTRNBackend(t, "orders")
 	url, ok := trnServeBundle(t, trnBundle{
 		Base:   "/orders",
@@ -611,7 +604,6 @@ func TestSecurity_TRN03_DroppedORBranchDoesNotBypassFlow(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestSecurity_TRN04_DoubleStarFlowCoversDeepPaths(t *testing.T) {
-	securitytest.Open(t, "TRN-04")
 	be := newTRNBackend(t, "orders")
 	url, ok := trnServeBundle(t, trnBundle{
 		Base:     "/orders",
@@ -631,7 +623,6 @@ func TestSecurity_TRN04_DoubleStarFlowCoversDeepPaths(t *testing.T) {
 }
 
 func TestSecurity_TRN04_SingleStarFlowDoesNotCoverDeepPaths(t *testing.T) {
-	securitytest.Open(t, "TRN-04")
 	be := newTRNBackend(t, "orders")
 	url, ok := trnServeBundle(t, trnBundle{
 		Base:   "/orders",
@@ -652,7 +643,6 @@ func TestSecurity_TRN04_SingleStarFlowDoesNotCoverDeepPaths(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestSecurity_TRN05_NotPathExclusionHonoursBasePath(t *testing.T) {
-	securitytest.Open(t, "TRN-05")
 	be := newTRNBackend(t, "orders")
 	url, ok := trnServeBundle(t, trnBundle{
 		Base:   "/orders",
@@ -669,7 +659,6 @@ func TestSecurity_TRN05_NotPathExclusionHonoursBasePath(t *testing.T) {
 }
 
 func TestSecurity_TRN05_PositiveAndNegatedMethodsNotMerged(t *testing.T) {
-	securitytest.Open(t, "TRN-05")
 	be := newTRNBackend(t, "orders")
 	url, ok := trnServeBundle(t, trnBundle{
 		Base:   "/orders",
@@ -689,7 +678,6 @@ func TestSecurity_TRN05_PositiveAndNegatedMethodsNotMerged(t *testing.T) {
 }
 
 func TestSecurity_TRN05_JSONKeepsNegatedMethodsWithExcludedPaths(t *testing.T) {
-	securitytest.Open(t, "TRN-05")
 	dir := trnWriteBundle(t, trnBundle{
 		Base:  "/orders",
 		Flows: `<Flow name="ro"><Condition>NOT (request.verb ~~ "^(POST|DELETE)$") and NOT (proxy.pathsuffix MatchesPath "/admin/**")</Condition></Flow>`,
@@ -715,6 +703,14 @@ func TestSecurity_TRN05_JSONKeepsNegatedMethodsWithExcludedPaths(t *testing.T) {
 					if s, _ := p.(string); strings.HasPrefix(s, "/orders/") {
 						negPath = true
 					}
+				}
+			}
+		}
+		// MatchesPath globs translate to path_regexp, anchored on the base path.
+		if inNot && k == "path_regexp" {
+			if m, ok := v.(map[string]any); ok {
+				if s, _ := m["pattern"].(string); strings.HasPrefix(s, "^(?i:/orders)/") {
+					negPath = true
 				}
 			}
 		}
@@ -918,7 +914,6 @@ func TestSecurity_KNOWN01_PreFlowRunsAndIsScopedJSON(t *testing.T) {
 // ---------------------------------------------------------------------------
 
 func TestSecurity_TRN13_BasePathWildcardsAndPlaceholdersRejected(t *testing.T) {
-	securitytest.Open(t, "TRN-13")
 	for _, base := range []string{"/orders*", "*", "/*", "/{http.request.header.x-route}", "/orders/{path.0}"} {
 		frag, err := trnFragment(t, trnWriteBundle(t, trnBundle{Base: base, Flows: `<Flow name="get"><Condition>request.verb = "GET"</Condition></Flow>`}))
 		if err != nil {
@@ -938,7 +933,6 @@ func TestSecurity_TRN13_BasePathWildcardsAndPlaceholdersRejected(t *testing.T) {
 }
 
 func TestSecurity_TRN13_PlaceholderBasePathCannotCaptureOtherTenant(t *testing.T) {
-	securitytest.Open(t, "TRN-13")
 	victim := newTRNBackend(t, "victim")
 	attacker := newTRNBackend(t, "attacker")
 	af, err := trnFragment(t, trnWriteBundle(t, trnBundle{Base: "/{http.request.header.x-route}", Target: attacker.URL}))

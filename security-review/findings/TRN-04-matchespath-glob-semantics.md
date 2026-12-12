@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | unauthenticated internet client |
 | CWE | CWE-863 Incorrect Authorization |
-| Status | Open |
+| Status | Fixed on release (MatchesPath globs become anchored RE2 path_regexp with Apigee segment semantics) |
 
 ## Summary
 `apigeeGlobToCaddy` returns its input unchanged, on the assumption that Caddy's `path` matcher uses `*` and `**` like Apigee. It doesn't. In Caddy v2.11.7, a pattern with two `*` that doesn't start with `*` falls through to `path.Match`, where each `*` stops at `/`. A flow on `MatchesPath "/admin/**"` therefore matches `/admin/x` but not `/admin/x/y`. Deeper requests skip that flow and its auth policies, and go to the next flow or the PostFlow fallback. In the other direction, a single trailing `*` is a prefix match in Caddy, so `MatchesPath "/items/*"` (one segment in Apigee) matches `/items/1/secret` too.

@@ -1,11 +1,16 @@
 package transpiler
 
 import (
+	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"sort"
 	"strings"
+	"unicode/utf8"
+
+	"caddygee/internal/condition"
 )
 
 var defaultTrustedProxies = []string{"130.211.0.0/22", "35.191.0.0/16"}
@@ -72,26 +77,19 @@ const cloudRunServerDirectives = `
 
 // EmitCaddyfile serialises a CaddyConfig to a human-readable Caddyfile.
 // opts controls whether to emit a fragment (no server block) or a full Caddyfile
-// with optional Cloud Run global options.
+// with optional Cloud Run global options. It fails if a value from the bundle
+// can't be written safely.
 func EmitCaddyfile(cfg *CaddyConfig, opts Options) (string, error) {
-	var b strings.Builder
+	e := &cfEmitter{}
+	b := &e.b
 
-	if opts.Fragment {
-		// Fragment mode: emit only the inner route content for one server,
-		// no global block, no server block wrapper.
-		srvKeys := make([]string, 0, len(cfg.Servers))
-		for k := range cfg.Servers {
-			srvKeys = append(srvKeys, k)
+	if len(cfg.Skipped) > 0 {
+		for _, name := range cfg.Skipped {
+			if !policyNamePattern.MatchString(name) {
+				return "", fmt.Errorf("skipped policy name %q can't be written to a comment", name)
+			}
 		}
-		sort.Strings(srvKeys)
-		for _, srvKey := range srvKeys {
-			emitRoutes(&b, cfg.Servers[srvKey].Routes, "\t")
-		}
-		return b.String(), nil
-	}
-
-	if opts.CloudRun {
-		b.WriteString(cloudRunGlobalBlock(opts))
+		fmt.Fprintf(b, "# skipped: %s\n", strings.Join(cfg.Skipped, ", "))
 	}
 
 	// M4: Sort server keys for deterministic output.
@@ -101,477 +99,525 @@ func EmitCaddyfile(cfg *CaddyConfig, opts Options) (string, error) {
 	}
 	sort.Strings(srvKeys)
 
+	if opts.Fragment {
+		// Fragment mode: emit only the inner route content for one server,
+		// no global block, no server block wrapper.
+		for _, srvKey := range srvKeys {
+			e.routes(cfg.Servers[srvKey].Routes, "\t")
+		}
+		if e.err != nil {
+			return "", e.err
+		}
+		return b.String(), nil
+	}
+
+	if opts.CloudRun {
+		b.WriteString(cloudRunGlobalBlock(opts))
+	}
+
 	for _, srvKey := range srvKeys {
 		srv := cfg.Servers[srvKey]
 		addr := ":443"
 		if len(srv.Listen) > 0 {
 			addr = srv.Listen[0]
 		}
-		fmt.Fprintf(&b, "\n%s {\n", addr)
+		fmt.Fprintf(b, "\n%s {\n", addr)
 
 		if opts.CloudRun {
 			b.WriteString(cloudRunServerDirectives)
 		}
 
-		emitRoutes(&b, srv.Routes, "\t")
+		e.routes(srv.Routes, "\t")
 
-		fmt.Fprintf(&b, "}\n")
+		fmt.Fprintf(b, "}\n")
 	}
 
+	if e.err != nil {
+		return "", e.err
+	}
 	return b.String(), nil
 }
 
-// emitRoutes writes named matchers and route blocks at the given indent level.
-func emitRoutes(b *strings.Builder, routes []*Route, indent string) {
-	emitMatchers(b, routes, indent)
-	emitRouteBlocks(b, routes, indent)
+// cfEmitter writes Caddyfile text and keeps the first value it couldn't
+// write safely.
+type cfEmitter struct {
+	b   strings.Builder
+	err error
 }
 
-// emitMatchers declares the named matchers of routes and of every route nested
+func (e *cfEmitter) fail(err error) {
+	if e.err == nil {
+		e.err = err
+	}
+}
+
+// line writes one directive line from already-quoted tokens.
+func (e *cfEmitter) line(indent string, tokens ...string) {
+	e.b.WriteString(indent)
+	e.b.WriteString(strings.Join(tokens, " "))
+	e.b.WriteByte('\n')
+}
+
+// arg returns v as one Caddyfile token, bare when that is unambiguous.
+func (e *cfEmitter) arg(where, v string) string {
+	s, err := caddyfileToken(v, true)
+	if err != nil {
+		e.fail(fmt.Errorf("%s: %w", where, err))
+		return `""`
+	}
+	return s
+}
+
+// str returns v as one quoted Caddyfile token.
+func (e *cfEmitter) str(where, v string) string {
+	s, err := caddyfileToken(v, false)
+	if err != nil {
+		e.fail(fmt.Errorf("%s: %w", where, err))
+		return `""`
+	}
+	return s
+}
+
+// first returns v as the first argument of a directive, which Caddy reads as
+// a request matcher when it starts with "/" or "@" or is "*".
+func (e *cfEmitter) first(where, v string) string {
+	if strings.HasPrefix(v, "/") || strings.HasPrefix(v, "@") || v == "*" || v == "" {
+		e.fail(fmt.Errorf("%s: %q can't be the first argument of a directive", where, v))
+		return `""`
+	}
+	return e.arg(where, v)
+}
+
+// header returns a header field name for a directive argument.
+func (e *cfEmitter) header(where, v string) string {
+	if !headerToken.MatchString(v) {
+		e.fail(fmt.Errorf("%s: %q is not a valid header name", where, v))
+		return `""`
+	}
+	return v
+}
+
+// headerToken is an RFC 9110 field name that Caddy's matchers read
+// literally: no leading "!", which the header matcher treats as negation.
+var headerToken = regexp.MustCompile("^[A-Za-z0-9#$%&'*+.^_`|~-][A-Za-z0-9!#$%&'*+.^_`|~-]*$")
+
+// bareToken is a value that needs no quoting and that the Caddyfile lexer
+// reads as one plain token.
+var bareToken = regexp.MustCompile(`^[A-Za-z0-9._~:/=+,@%*-]+$`)
+
+// caddyfileToken quotes v so the Caddyfile lexer reads back exactly v as a
+// single token. Caddy has no escape for "{$", which it replaces with an
+// environment variable anywhere in the file, so a value holding it is refused,
+// as is one that neither quoting style can carry.
+func caddyfileToken(v string, allowBare bool) (string, error) {
+	if !utf8.ValidString(v) {
+		return "", errors.New("value is not valid UTF-8")
+	}
+	if strings.Contains(v, "{$") {
+		return "", errors.New("value contains \"{$\", which Caddy would replace with an environment variable")
+	}
+	for _, r := range v {
+		if (r < 0x20 && r != '\n' && r != '\r' && r != '\t') || r == 0x7f {
+			return "", fmt.Errorf("value contains control character %U", r)
+		}
+	}
+	if allowBare && bareToken.MatchString(v) {
+		return v, nil
+	}
+	// Inside double quotes the lexer only unescapes \", so a backslash right
+	// before a quote, or at the end, can't be written.
+	dq := !strings.Contains(v, `\"`) && !strings.HasSuffix(v, `\`)
+	multiline := strings.ContainsAny(v, "\n\r")
+	switch {
+	case dq && !multiline:
+		return `"` + strings.ReplaceAll(v, `"`, `\"`) + `"`, nil
+	case !strings.Contains(v, "`"):
+		return "`" + v + "`", nil
+	case dq:
+		return `"` + strings.ReplaceAll(v, `"`, `\"`) + `"`, nil
+	}
+	return "", errNotQuotable
+}
+
+var errNotQuotable = errors.New("value has both a backtick and a backslash before a quote, which a Caddyfile token can't hold")
+
+// routes writes named matchers and route blocks at the given indent level.
+func (e *cfEmitter) routes(routes []*Route, indent string) {
+	e.matchers(routes, indent)
+	e.routeBlocks(routes, indent)
+}
+
+// matchers declares the named matchers of routes and of every route nested
 // in them, since Caddyfile matchers can only be declared in the site block.
-func emitMatchers(b *strings.Builder, routes []*Route, indent string) {
+func (e *cfEmitter) matchers(routes []*Route, indent string) {
 	for _, route := range routes {
-		emitMatcher(b, route, indent)
+		e.matcher(route, indent)
 		for _, h := range route.Handlers {
 			if s, ok := h.(SubrouteHandler); ok {
-				emitMatchers(b, s.Routes, indent)
+				e.matchers(s.Routes, indent)
 			}
 		}
 	}
 }
 
-func emitMatcher(b *strings.Builder, route *Route, indent string) {
-	if route.MatcherName == "" || route.Matcher == nil {
+var matcherNamePattern = regexp.MustCompile(`^[a-z0-9_]+$`)
+
+func (e *cfEmitter) matcher(route *Route, indent string) {
+	m := route.Matcher
+	if m == nil {
 		return
 	}
-	if !hasConstraints(route.Matcher) {
+	if len(m.Unsupported) > 0 {
+		e.fail(fmt.Errorf("matcher @%s: condition not translatable: %s", route.MatcherName, strings.Join(m.Unsupported, "; ")))
 		return
 	}
-	fmt.Fprintf(b, "%s@%s {\n", indent, route.MatcherName)
-	if len(route.Matcher.Methods) > 0 {
-		if route.Matcher.NegateMethods {
-			fmt.Fprintf(b, "%s\tnot method %s\n", indent, strings.Join(route.Matcher.Methods, " "))
+	if !m.HasConstraints() {
+		return
+	}
+	if !matcherNamePattern.MatchString(route.MatcherName) {
+		e.fail(fmt.Errorf("route with a condition has an invalid matcher name %q", route.MatcherName))
+		return
+	}
+	where := "matcher @" + route.MatcherName
+	in := indent + "\t"
+	fmt.Fprintf(&e.b, "%s@%s {\n", indent, route.MatcherName)
+	if len(m.Methods) > 0 {
+		var ms []string
+		for _, x := range m.Methods {
+			ms = append(ms, e.arg(where, x))
+		}
+		if m.NegateMethods {
+			e.line(in, append([]string{"not", "method"}, ms...)...)
 		} else {
-			fmt.Fprintf(b, "%s\tmethod %s\n", indent, strings.Join(route.Matcher.Methods, " "))
+			e.line(in, append([]string{"method"}, ms...)...)
 		}
 	}
-	for _, p := range route.Matcher.Paths {
-		fmt.Fprintf(b, "%s\tpath %s\n", indent, p)
+	for _, p := range m.Paths {
+		e.line(in, "path", e.arg(where, p))
 	}
-	for _, p := range route.Matcher.ExcludePaths {
-		fmt.Fprintf(b, "%s\tnot path %s\n", indent, p)
+	for _, p := range m.ExcludePaths {
+		e.line(in, "not", "path", e.arg(where, p))
 	}
-	// M4: Sort header keys for deterministic output.
-	headerKeys := make([]string, 0, len(route.Matcher.Headers))
-	for k := range route.Matcher.Headers {
-		headerKeys = append(headerKeys, k)
+	if m.PathRegexp != "" {
+		e.line(in, "path_regexp", e.str(where, m.PathRegexp))
 	}
-	sort.Strings(headerKeys)
-	for _, k := range headerKeys {
-		// M3: Quote header values so spaces and special chars are safe.
-		fmt.Fprintf(b, "%s\theader %s %q\n", indent, k, route.Matcher.Headers[k])
+	for _, p := range m.NotPathRegexps {
+		e.line(in, "not", "path_regexp", e.str(where, p))
 	}
-	for _, h := range route.Matcher.HeadersPresent {
-		// Caddy requires "header <Field> *" to match presence (any non-empty value).
-		fmt.Fprintf(b, "%s\theader %s *\n", indent, h)
+	for _, k := range condition.SortedKeys(m.Headers) {
+		e.line(in, "header", e.matchHeader(where, k), e.str(where, m.Headers[k]))
 	}
-	// M4: Sort header regexp keys for deterministic output.
-	hrKeys := make([]string, 0, len(route.Matcher.HeaderRegexp))
-	for k := range route.Matcher.HeaderRegexp {
-		hrKeys = append(hrKeys, k)
+	for _, h := range m.HeadersPresent {
+		// Caddy requires "header <Field> *" to match presence (any value).
+		e.line(in, "header", e.matchHeader(where, h), "*")
 	}
-	sort.Strings(hrKeys)
-	for _, k := range hrKeys {
-		fmt.Fprintf(b, "%s\theader_regexp %s %q\n", indent, k, route.Matcher.HeaderRegexp[k])
+	for _, h := range m.HeadersAbsent {
+		e.line(in, "not", "header", e.matchHeader(where, h), "*")
 	}
-	// Negated header regexp.
-	nhrKeys := make([]string, 0, len(route.Matcher.NegateHeaderRegexp))
-	for k := range route.Matcher.NegateHeaderRegexp {
-		nhrKeys = append(nhrKeys, k)
+	for _, k := range condition.SortedKeys(m.HeaderRegexp) {
+		e.line(in, "header_regexp", e.matchHeader(where, k), e.str(where, m.HeaderRegexp[k]))
 	}
-	sort.Strings(nhrKeys)
-	for _, k := range nhrKeys {
-		fmt.Fprintf(b, "%s\tnot header_regexp %s %q\n", indent, k, route.Matcher.NegateHeaderRegexp[k])
+	for _, k := range condition.SortedKeys(m.NegateHeaderRegexp) {
+		e.line(in, "not", "header_regexp", e.matchHeader(where, k), e.str(where, m.NegateHeaderRegexp[k]))
 	}
-	fmt.Fprintf(b, "%s}\n", indent)
-
-	// Emit warnings for untranslatable conditions as comments.
-	for _, warn := range route.Matcher.Unsupported {
-		fmt.Fprintf(b, "%s# WARNING: %s\n", indent, warn)
+	if m.Expression != "" {
+		e.line(in, "expression", e.str(where, m.Expression))
 	}
-	if route.UnsupportedCondition != "" && len(route.Matcher.Unsupported) > 0 {
-		// Flatten to a single line so multi-line conditions don't break Caddyfile parsing.
-		flat := strings.Join(strings.Fields(route.UnsupportedCondition), " ")
-		fmt.Fprintf(b, "%s# Original condition: %s\n", indent, flat)
-	}
+	fmt.Fprintf(&e.b, "%s}\n", indent)
 }
 
-// emitRouteBlocks writes one route block per route; a route block keeps its
+var matchHeaderName = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]*$`)
+
+func (e *cfEmitter) matchHeader(where, name string) string {
+	if !matchHeaderName.MatchString(name) {
+		e.fail(fmt.Errorf("%s: header name %q is not supported", where, name))
+		return `""`
+	}
+	return name
+}
+
+// routeBlocks writes one route block per route; a route block keeps its
 // handlers in the order written.
-func emitRouteBlocks(b *strings.Builder, routes []*Route, indent string) {
+func (e *cfEmitter) routeBlocks(routes []*Route, indent string) {
 	for _, route := range routes {
-		if route.MatcherName != "" && route.Matcher != nil && hasConstraints(route.Matcher) {
-			fmt.Fprintf(b, "\n%sroute @%s {\n", indent, route.MatcherName)
+		if route.Matcher != nil && route.Matcher.HasConstraints() {
+			fmt.Fprintf(&e.b, "\n%sroute @%s {\n", indent, route.MatcherName)
 		} else {
-			fmt.Fprintf(b, "\n%sroute {\n", indent)
+			fmt.Fprintf(&e.b, "\n%sroute {\n", indent)
 		}
 
 		for _, h := range route.Handlers {
-			emitHandler(b, h, indent+"\t")
+			e.handler(h, indent+"\t")
 		}
 
-		fmt.Fprintf(b, "%s}\n", indent)
+		fmt.Fprintf(&e.b, "%s}\n", indent)
 	}
 }
 
-func emitHandler(b *strings.Builder, h Handler, indent string) {
+func (e *cfEmitter) handler(h Handler, indent string) {
+	in := indent + "\t"
 	switch v := h.(type) {
 	case FlowStateHandler:
-		fmt.Fprintf(b, "%sflow_state\n", indent)
+		e.line(indent, "flow_state")
 
 	case PolicyHandler:
 		shortName := moduleShortName(v.Module)
-		if shortName == "unknown" {
-			fmt.Fprintf(b, "%s# WARNING: unsupported policy %q — no Caddy module available\n", indent, v.PolicyName)
-			return
-		}
-		// apigee_verify_jwt carries algorithm, jwks_uri/public_key, issuer, audience,
-		// and policy_name from the policy config — emit as a subdirective block.
-		if shortName == "verify_jwt" && len(v.Config) > 0 {
-			var cfg struct {
-				Algorithm  string `json:"algorithm"`
-				PublicKey  string `json:"public_key,omitempty"`
-				JWKSURI    string `json:"jwks_uri,omitempty"`
-				Issuer     string `json:"issuer,omitempty"`
-				Audience   string `json:"audience,omitempty"`
-				PolicyName string `json:"policy_name"`
-			}
+		where := fmt.Sprintf("policy %q", v.PolicyName)
+		f := func(field string) string { return where + " " + field }
+		switch shortName {
+		case "verify_jwt":
+			var cfg verifyJWTConfig
 			if err := json.Unmarshal(v.Config, &cfg); err == nil && cfg.PolicyName != "" {
-				fmt.Fprintf(b, "%s%s {\n", indent, shortName)
+				e.line(indent, shortName, "{")
 				if cfg.Algorithm != "" {
-					fmt.Fprintf(b, "%s\talgorithm %s\n", indent, cfg.Algorithm)
+					e.line(in, "algorithm", e.arg(f("algorithm"), cfg.Algorithm))
 				}
 				if cfg.JWKSURI != "" {
-					fmt.Fprintf(b, "%s\tjwks_uri %s\n", indent, cfg.JWKSURI)
+					e.line(in, "jwks_uri", e.arg(f("jwks_uri"), cfg.JWKSURI))
 				}
 				if cfg.PublicKey != "" {
-					// Backtick quoting preserves real newlines in the PEM block.
-					fmt.Fprintf(b, "%s\tpublic_key `%s`\n", indent, cfg.PublicKey)
+					e.line(in, "public_key", e.str(f("public_key"), cfg.PublicKey))
 				}
 				if cfg.Issuer != "" {
-					fmt.Fprintf(b, "%s\tissuer %s\n", indent, cfg.Issuer)
+					e.line(in, "issuer", e.arg(f("issuer"), cfg.Issuer))
 				}
 				if cfg.Audience != "" {
-					fmt.Fprintf(b, "%s\taudience %s\n", indent, cfg.Audience)
+					e.line(in, "audience", e.arg(f("audience"), cfg.Audience))
 				}
-				fmt.Fprintf(b, "%s\tpolicy_name %s\n", indent, cfg.PolicyName)
-				fmt.Fprintf(b, "%s}\n", indent)
+				e.line(in, "policy_name", e.arg(f("name"), cfg.PolicyName))
+				e.line(indent, "}")
 				return
 			}
-		}
-		// apigee_raise_fault carries status_code and body from the policy config.
-		if shortName == "raise_fault" && len(v.Config) > 0 {
-			var cfg struct {
-				StatusCode int    `json:"status_code"`
-				Body       string `json:"body,omitempty"`
-			}
+		case "raise_fault":
+			var cfg raiseFaultConfig
 			if err := json.Unmarshal(v.Config, &cfg); err == nil && cfg.StatusCode != 0 {
-				fmt.Fprintf(b, "%s%s {\n", indent, shortName)
-				fmt.Fprintf(b, "%s\tstatus_code %d\n", indent, cfg.StatusCode)
+				e.line(indent, shortName, "{")
+				e.line(in, "status_code", fmt.Sprint(cfg.StatusCode))
 				if cfg.Body != "" {
-					fmt.Fprintf(b, "%s\tbody %s\n", indent, jsonStringLiteral(cfg.Body))
+					e.line(in, "body", e.str(f("payload"), cfg.Body))
 				}
-				fmt.Fprintf(b, "%s}\n", indent)
+				e.line(indent, "}")
 				return
 			}
-		}
-		// apigee_javascript_callout requires the source to be present in the
-		// Caddyfile block — emit it as an inline block with a source subdirective.
-		if shortName == "js_callout" && len(v.Config) > 0 {
-			var cfg struct {
-				Source    string `json:"source"`
-				TimeoutMs int    `json:"timeout_ms,omitempty"`
-			}
+		case "js_callout":
+			var cfg jsCalloutConfig
 			if err := json.Unmarshal(v.Config, &cfg); err == nil && cfg.Source != "" {
-				fmt.Fprintf(b, "%s%s %s {\n", indent, shortName, v.PolicyName)
-				fmt.Fprintf(b, "%s\tsource `%s`\n", indent, cfg.Source)
+				e.line(indent, shortName, e.first(f("name"), v.PolicyName), "{")
+				// Source that no quoting can carry goes base64-encoded.
+				if src, err := caddyfileToken(cfg.Source, false); err == nil {
+					e.line(in, "source", src)
+				} else {
+					e.line(in, "source_base64", base64.StdEncoding.EncodeToString([]byte(cfg.Source)))
+				}
 				if cfg.TimeoutMs > 0 {
-					fmt.Fprintf(b, "%s\ttimeout_ms %d\n", indent, cfg.TimeoutMs)
+					e.line(in, "timeout_ms", fmt.Sprint(cfg.TimeoutMs))
 				}
-				fmt.Fprintf(b, "%s}\n", indent)
+				e.line(indent, "}")
 				return
 			}
-		}
-		// apigee_spike_arrest carries rate config.
-		if shortName == "spike_arrest" && len(v.Config) > 0 {
-			var cfg struct {
-				Rate string `json:"rate"`
-			}
+		case "spike_arrest":
+			var cfg spikeArrestConfig
 			if err := json.Unmarshal(v.Config, &cfg); err == nil && cfg.Rate != "" {
-				fmt.Fprintf(b, "%s%s %s\n", indent, shortName, cfg.Rate)
+				e.line(indent, shortName, e.first(f("rate"), cfg.Rate))
 				return
 			}
-		}
-		// apigee_cors carries allow_origins, allow_methods, etc.
-		if shortName == "cors" && len(v.Config) > 0 {
-			var cfg struct {
-				AllowOrigins     []string `json:"allow_origins,omitempty"`
-				AllowMethods     []string `json:"allow_methods,omitempty"`
-				AllowHeaders     []string `json:"allow_headers,omitempty"`
-				ExposeHeaders    []string `json:"expose_headers,omitempty"`
-				MaxAge           int      `json:"max_age,omitempty"`
-				AllowCredentials bool     `json:"allow_credentials,omitempty"`
-			}
+		case "cors":
+			var cfg corsConfig
 			if err := json.Unmarshal(v.Config, &cfg); err == nil {
-				fmt.Fprintf(b, "%s%s {\n", indent, shortName)
-				if len(cfg.AllowOrigins) > 0 {
-					fmt.Fprintf(b, "%s\tallow_origins %s\n", indent, strings.Join(cfg.AllowOrigins, " "))
+				e.line(indent, shortName, "{")
+				list := func(name, field string, vals []string) {
+					if len(vals) == 0 {
+						return
+					}
+					toks := []string{name}
+					for _, x := range vals {
+						toks = append(toks, e.arg(f(field), x))
+					}
+					e.line(in, toks...)
 				}
-				if len(cfg.AllowMethods) > 0 {
-					fmt.Fprintf(b, "%s\tallow_methods %s\n", indent, strings.Join(cfg.AllowMethods, " "))
-				}
-				if len(cfg.AllowHeaders) > 0 {
-					fmt.Fprintf(b, "%s\tallow_headers %s\n", indent, strings.Join(cfg.AllowHeaders, " "))
-				}
-				if len(cfg.ExposeHeaders) > 0 {
-					fmt.Fprintf(b, "%s\texpose_headers %s\n", indent, strings.Join(cfg.ExposeHeaders, " "))
-				}
+				list("allow_origins", "AllowOrigins", cfg.AllowOrigins)
+				list("allow_methods", "AllowMethods", cfg.AllowMethods)
+				list("allow_headers", "AllowHeaders", cfg.AllowHeaders)
+				list("expose_headers", "ExposeHeaders", cfg.ExposeHeaders)
 				if cfg.MaxAge > 0 {
-					fmt.Fprintf(b, "%s\tmax_age %d\n", indent, cfg.MaxAge)
+					e.line(in, "max_age", fmt.Sprint(cfg.MaxAge))
 				}
 				if cfg.AllowCredentials {
-					fmt.Fprintf(b, "%s\tallow_credentials true\n", indent)
+					e.line(in, "allow_credentials", "true")
 				}
-				fmt.Fprintf(b, "%s}\n", indent)
+				e.line(indent, "}")
 				return
 			}
-		}
-		// apigee_extract_variables — emit prefix + header_pattern / path_pattern subdirectives.
-		if shortName == "extract_vars" && len(v.Config) > 0 {
-			var cfg struct {
-				Prefix         string            `json:"prefix,omitempty"`
-				HeaderPatterns map[string]string `json:"header_patterns,omitempty"`
-				PathPatterns   []string          `json:"path_patterns,omitempty"`
-			}
+		case "extract_vars":
+			var cfg extractVariablesConfig
 			if err := json.Unmarshal(v.Config, &cfg); err == nil {
-				fmt.Fprintf(b, "%s%s {\n", indent, shortName)
+				e.line(indent, shortName, "{")
 				if cfg.Prefix != "" {
-					fmt.Fprintf(b, "%s\tprefix %s\n", indent, cfg.Prefix)
+					e.line(in, "prefix", e.arg(f("VariablePrefix"), cfg.Prefix))
 				}
-				// Sort header keys for deterministic output.
-				hkeys := make([]string, 0, len(cfg.HeaderPatterns))
-				for k := range cfg.HeaderPatterns {
-					hkeys = append(hkeys, k)
-				}
-				sort.Strings(hkeys)
-				for _, k := range hkeys {
-					fmt.Fprintf(b, "%s\theader_pattern %s %s\n", indent, k, jsonStringLiteral(cfg.HeaderPatterns[k]))
+				for _, k := range condition.SortedKeys(cfg.HeaderPatterns) {
+					e.line(in, "header_pattern", e.header(f("Header name"), k), e.str(f("Header pattern"), cfg.HeaderPatterns[k]))
 				}
 				for _, p := range cfg.PathPatterns {
-					fmt.Fprintf(b, "%s\tpath_pattern %s\n", indent, jsonStringLiteral(p))
+					e.line(in, "path_pattern", e.str(f("Variable pattern"), p))
 				}
-				fmt.Fprintf(b, "%s}\n", indent)
+				e.line(indent, "}")
 				return
 			}
-		}
-		// apigee_quota — emit allow, interval, identifier_ref subdirectives.
-		if shortName == "quota" && len(v.Config) > 0 {
-			var cfg struct {
-				Allow         int    `json:"allow"`
-				Interval      int    `json:"interval"`
-				IdentifierRef string `json:"identifier_ref,omitempty"`
-				PolicyName    string `json:"policy_name,omitempty"`
-			}
+		case "quota":
+			var cfg quotaConfig
 			if err := json.Unmarshal(v.Config, &cfg); err == nil && cfg.Allow > 0 {
-				fmt.Fprintf(b, "%s%s {\n", indent, shortName)
-				fmt.Fprintf(b, "%s\tallow %d\n", indent, cfg.Allow)
-				fmt.Fprintf(b, "%s\tinterval %d\n", indent, cfg.Interval)
+				e.line(indent, shortName, "{")
+				e.line(in, "allow", fmt.Sprint(cfg.Allow))
+				e.line(in, "interval", fmt.Sprint(cfg.Interval))
 				if cfg.IdentifierRef != "" {
-					fmt.Fprintf(b, "%s\tidentifier_ref %s\n", indent, cfg.IdentifierRef)
+					e.line(in, "identifier_ref", e.arg(f("Identifier ref"), cfg.IdentifierRef))
 				}
 				if cfg.PolicyName != "" {
-					fmt.Fprintf(b, "%s\tpolicy_name %s\n", indent, cfg.PolicyName)
+					e.line(in, "policy_name", e.arg(f("name"), cfg.PolicyName))
 				}
-				fmt.Fprintf(b, "%s}\n", indent)
+				e.line(indent, "}")
 				return
 			}
-		}
-		// kvm — emit map_name, cache_ttl_seconds, and entry subdirectives.
-		if shortName == "kvm" && len(v.Config) > 0 {
-			var cfg struct {
-				MapName         string            `json:"map_name,omitempty"`
-				CacheTTLSeconds int               `json:"cache_ttl_seconds,omitempty"`
-				Entries         map[string]string `json:"entries,omitempty"`
-			}
+		case "kvm":
+			var cfg kvmConfig
 			if err := json.Unmarshal(v.Config, &cfg); err == nil && (cfg.MapName != "" || len(cfg.Entries) > 0) {
-				fmt.Fprintf(b, "%s%s {\n", indent, shortName)
+				e.line(indent, shortName, "{")
 				if cfg.MapName != "" {
-					fmt.Fprintf(b, "%s\tmap_name %s\n", indent, cfg.MapName)
+					e.line(in, "map_name", e.arg(f("mapIdentifier"), cfg.MapName))
 				}
 				if cfg.CacheTTLSeconds > 0 {
-					fmt.Fprintf(b, "%s\tcache_ttl_seconds %d\n", indent, cfg.CacheTTLSeconds)
+					e.line(in, "cache_ttl_seconds", fmt.Sprint(cfg.CacheTTLSeconds))
 				}
-				ekeys := make([]string, 0, len(cfg.Entries))
-				for k := range cfg.Entries {
-					ekeys = append(ekeys, k)
+				for _, k := range condition.SortedKeys(cfg.Entries) {
+					e.line(in, "entry", e.arg(f("Get assignTo"), k), e.str(f("entry value"), cfg.Entries[k]))
 				}
-				sort.Strings(ekeys)
-				for _, k := range ekeys {
-					fmt.Fprintf(b, "%s\tentry %s %s\n", indent, k, jsonStringLiteral(cfg.Entries[k]))
-				}
-				fmt.Fprintf(b, "%s}\n", indent)
+				e.line(indent, "}")
 				return
 			}
-		}
-		// assign_message — emit set_header / add_header / remove_header / set_body / phase subdirectives.
-		if shortName == "assign_message" && len(v.Config) > 0 {
-			var cfg struct {
-				SetHeaders    map[string]string `json:"set_headers,omitempty"`
-				AddHeaders    map[string]string `json:"add_headers,omitempty"`
-				RemoveHeaders []string          `json:"remove_headers,omitempty"`
-				SetBody       string            `json:"set_body,omitempty"`
-				Phase         string            `json:"phase,omitempty"`
-			}
+		case "assign_message":
+			var cfg assignMessageConfig
 			if err := json.Unmarshal(v.Config, &cfg); err == nil {
-				fmt.Fprintf(b, "%s%s {\n", indent, shortName)
+				e.line(indent, shortName, "{")
 				if cfg.Phase != "" && cfg.Phase != "request" {
-					fmt.Fprintf(b, "%s\tphase %s\n", indent, cfg.Phase)
+					e.line(in, "phase", e.arg(f("phase"), cfg.Phase))
 				}
-				// Sort keys for deterministic output.
-				shKeys := make([]string, 0, len(cfg.SetHeaders))
-				for k := range cfg.SetHeaders {
-					shKeys = append(shKeys, k)
+				for _, k := range condition.SortedKeys(cfg.SetHeaders) {
+					e.line(in, "set_header", e.header(f("Set Header name"), k), e.str(f("Set Header value"), cfg.SetHeaders[k]))
 				}
-				sort.Strings(shKeys)
-				for _, k := range shKeys {
-					fmt.Fprintf(b, "%s\tset_header %s %s\n", indent, k, jsonStringLiteral(cfg.SetHeaders[k]))
-				}
-				ahKeys := make([]string, 0, len(cfg.AddHeaders))
-				for k := range cfg.AddHeaders {
-					ahKeys = append(ahKeys, k)
-				}
-				sort.Strings(ahKeys)
-				for _, k := range ahKeys {
-					fmt.Fprintf(b, "%s\tadd_header %s %s\n", indent, k, jsonStringLiteral(cfg.AddHeaders[k]))
+				for _, k := range condition.SortedKeys(cfg.AddHeaders) {
+					e.line(in, "add_header", e.header(f("Add Header name"), k), e.str(f("Add Header value"), cfg.AddHeaders[k]))
 				}
 				for _, h := range cfg.RemoveHeaders {
-					fmt.Fprintf(b, "%s\tremove_header %s\n", indent, h)
+					e.line(in, "remove_header", e.header(f("Remove Header name"), h))
 				}
 				if cfg.SetBody != "" {
-					fmt.Fprintf(b, "%s\tset_body %s\n", indent, jsonStringLiteral(cfg.SetBody))
+					e.line(in, "set_body", e.str(f("Payload"), cfg.SetBody))
 				}
-				fmt.Fprintf(b, "%s}\n", indent)
+				e.line(indent, "}")
 				return
 			}
-		}
-		// service_callout — emit target_url, method, request_body_var, response_var, timeout_seconds, audience subdirectives.
-		if shortName == "service_callout" && len(v.Config) > 0 {
+		case "service_callout":
 			var cfg serviceCalloutConfig
 			if err := json.Unmarshal(v.Config, &cfg); err == nil && cfg.TargetURL != "" {
 				if cfg.WarnRequestHeaders {
-					fmt.Fprintf(b, "%s# WARNING: %s adds outbound request headers — not supported by service_callout module\n", indent, v.PolicyName)
+					if !policyNamePattern.MatchString(v.PolicyName) {
+						e.fail(fmt.Errorf("%s: invalid policy name", where))
+						return
+					}
+					fmt.Fprintf(&e.b, "%s# WARNING: %s adds outbound request headers — not supported by service_callout module\n", indent, v.PolicyName)
 				}
-				fmt.Fprintf(b, "%s%s {\n", indent, shortName)
-				fmt.Fprintf(b, "%s\ttarget_url %s\n", indent, cfg.TargetURL)
+				e.line(indent, shortName, "{")
+				e.line(in, "target_url", e.arg(f("URL"), cfg.TargetURL))
 				if cfg.Method != "" {
-					fmt.Fprintf(b, "%s\tmethod %s\n", indent, cfg.Method)
+					e.line(in, "method", e.arg(f("method"), cfg.Method))
 				}
 				if cfg.RequestBodyVar != "" {
-					fmt.Fprintf(b, "%s\trequest_body_var %s\n", indent, cfg.RequestBodyVar)
+					e.line(in, "request_body_var", e.arg(f("Request variable"), cfg.RequestBodyVar))
 				}
 				if cfg.ResponseVar != "" {
-					fmt.Fprintf(b, "%s\tresponse_var %s\n", indent, cfg.ResponseVar)
+					e.line(in, "response_var", e.arg(f("Response"), cfg.ResponseVar))
 				}
 				if cfg.TimeoutSeconds > 0 {
-					fmt.Fprintf(b, "%s\ttimeout_seconds %d\n", indent, cfg.TimeoutSeconds)
+					e.line(in, "timeout_seconds", fmt.Sprint(cfg.TimeoutSeconds))
 				}
 				if cfg.Audience != "" {
-					fmt.Fprintf(b, "%s\taudience %s\n", indent, cfg.Audience)
+					e.line(in, "audience", e.arg(f("audience"), cfg.Audience))
 				}
-				fmt.Fprintf(b, "%s}\n", indent)
+				e.line(indent, "}")
 				return
 			}
-		}
-		// verify_google_idtoken — emit policy_name, audience, allowed_emails subdirectives.
-		if shortName == "verify_google_idtoken" && len(v.Config) > 0 {
+		case "verify_google_idtoken":
 			var cfg verifyGoogleIDTokenConfig
 			if err := json.Unmarshal(v.Config, &cfg); err == nil && cfg.PolicyName != "" {
-				fmt.Fprintf(b, "%s%s {\n", indent, shortName)
-				fmt.Fprintf(b, "%s\tpolicy_name %s\n", indent, cfg.PolicyName)
-				fmt.Fprintf(b, "%s\taudience %s\n", indent, cfg.Audience)
+				e.line(indent, shortName, "{")
+				e.line(in, "policy_name", e.arg(f("name"), cfg.PolicyName))
+				e.line(in, "audience", e.arg(f("Audience"), cfg.Audience))
 				for _, email := range cfg.AllowedEmails {
-					fmt.Fprintf(b, "%s\tallowed_emails %s\n", indent, email)
+					e.line(in, "allowed_emails", e.arg(f("AllowedEmails"), email))
 				}
-				fmt.Fprintf(b, "%s}\n", indent)
+				e.line(indent, "}")
 				return
 			}
-		}
-		if shortName == "verify_api_key" && len(v.Config) > 0 {
-			var cfg struct {
-				APIKeyRef string `json:"api_key_ref"`
-				BasePath  string `json:"base_path"`
-			}
+		case "verify_api_key":
+			var cfg verifyAPIKeyConfig
 			if err := json.Unmarshal(v.Config, &cfg); err == nil {
-				fmt.Fprintf(b, "%s%s {\n", indent, shortName)
+				e.line(indent, shortName, "{")
 				if cfg.APIKeyRef != "" {
-					fmt.Fprintf(b, "%s\tapi_key_ref %s\n", indent, cfg.APIKeyRef)
+					e.line(in, "api_key_ref", e.arg(f("APIKey ref"), cfg.APIKeyRef))
 				}
 				if v.PolicyName != "" {
-					fmt.Fprintf(b, "%s\tpolicy_name %s\n", indent, v.PolicyName)
+					e.line(in, "policy_name", e.arg(f("name"), v.PolicyName))
 				}
 				if cfg.BasePath != "" {
-					fmt.Fprintf(b, "%s\tbase_path %s\n", indent, cfg.BasePath)
+					e.line(in, "base_path", e.arg(f("base_path"), cfg.BasePath))
 				}
-				fmt.Fprintf(b, "%s}\n", indent)
+				e.line(indent, "}")
 				return
 			}
+		case "unknown", "":
+			e.fail(fmt.Errorf("%s: no gateway module for this policy", where))
+			return
 		}
-		fmt.Fprintf(b, "%s%s %s\n", indent, shortName, v.PolicyName)
+		if !moduleNamePattern.MatchString(shortName) {
+			e.fail(fmt.Errorf("%s: invalid module %q", where, v.Module))
+			return
+		}
+		e.line(indent, shortName, e.first(f("name"), v.PolicyName))
 
 	case GoogleAuthHandler:
-		fmt.Fprintf(b, "%sgoogle_auth %s\n", indent, v.Audience)
+		e.line(indent, "google_auth", e.first("target Audience", v.Audience))
 
 	case RewriteHandler:
 		if v.StripPathPrefix != "" {
-			fmt.Fprintf(b, "%suri strip_prefix %s\n", indent, v.StripPathPrefix)
+			e.line(indent, "uri", "strip_prefix", e.arg("base path", v.StripPathPrefix))
 		}
 
 	case ReverseProxyHandler:
-		fmt.Fprintf(b, "%sreverse_proxy %s\n", indent, v.Upstream)
+		if err := validUpstreamURL(v.Upstream); err != nil {
+			e.fail(fmt.Errorf("target URL: %w", err))
+			return
+		}
+		e.line(indent, "reverse_proxy", v.Upstream)
 
 	case StaticResponseHandler:
 		if v.Body == "" {
-			fmt.Fprintf(b, "%srespond %d\n", indent, v.StatusCode)
+			e.line(indent, "respond", fmt.Sprint(v.StatusCode))
 		} else {
-			fmt.Fprintf(b, "%srespond %q %d\n", indent, v.Body, v.StatusCode)
+			e.line(indent, "respond", e.first("response body", v.Body), fmt.Sprint(v.StatusCode))
 		}
 
 	case SubrouteHandler:
-		emitRouteBlocks(b, v.Routes, indent)
+		e.routeBlocks(v.Routes, indent)
 
 	case ConditionalHandler:
-		// Skip the conditional wrapper entirely when the inner handler has no
-		// Caddyfile representation (e.g. unsupported policy -> comment only).
-		// An empty when block is a parse error.
-		if isUnsupportedPolicy(v.Inner) {
-			ph := v.Inner.(PolicyHandler)
-			fmt.Fprintf(b, "%s# WARNING: unsupported policy %q skipped (no Caddy module available)\n", indent, ph.PolicyName)
-			return
-		}
-		fmt.Fprintf(b, "%swhen %s {\n", indent, v.Condition)
-		emitHandler(b, v.Inner, indent+"\t")
-		fmt.Fprintf(b, "%s}\n", indent)
+		e.line(indent, "when", e.first("step condition", v.Condition), "{")
+		e.handler(v.Inner, in)
+		e.line(indent, "}")
+
+	default:
+		e.fail(fmt.Errorf("unknown handler type %T", h))
 	}
 }
 
-// isUnsupportedPolicy reports whether h is a PolicyHandler with no Caddy module.
-func isUnsupportedPolicy(h Handler) bool {
-	ph, ok := h.(PolicyHandler)
-	return ok && moduleShortName(ph.Module) == "unknown"
-}
-
-// jsonStringLiteral marshals s as a JSON string literal for embedding in Caddyfile directives.
-func jsonStringLiteral(s string) string {
-	b, _ := json.Marshal(s)
-	return string(b)
-}
+var moduleNamePattern = regexp.MustCompile(`^[a-z_]+$`)
