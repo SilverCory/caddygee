@@ -56,6 +56,11 @@ func parsePolicies(dir string, bundle *Bundle) error {
 		if err != nil {
 			return fmt.Errorf("file %s: %w", e.Name(), err)
 		}
+		// Apigee refuses a bundle with two policies of one name; keeping either
+		// would let a Step run a policy other than the one reviewed.
+		if _, dup := bundle.Policies[p.Name]; dup {
+			return fmt.Errorf("file %s: another policy is already named %q", e.Name(), p.Name)
+		}
 		bundle.Policies[p.Name] = p
 	}
 	return nil

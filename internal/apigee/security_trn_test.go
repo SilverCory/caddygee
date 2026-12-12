@@ -6,11 +6,9 @@ import (
 	"testing"
 
 	"caddygee/internal/apigee"
-	"caddygee/internal/securitytest"
 )
 
 func TestSecurity_TRN10_DuplicatePolicyNameRejected(t *testing.T) {
-	securitytest.Open(t, "TRN-10")
 	dir := filepath.Join(t.TempDir(), "apiproxy")
 	files := map[string]string{
 		"policies/Verify-Key.xml": `<VerifyAPIKey name="Verify-Key"><APIKey ref="request.header.x-api-key"/></VerifyAPIKey>`,

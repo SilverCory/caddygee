@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | bundle author (review evasion) |
 | CWE | CWE-694 Use of Multiple Resources with Duplicate Identifier |
-| Status | Open |
+| Status | Fixed on release (duplicate policy names fail the parse) |
 
 ## Summary
 `parsePolicies` stores each file as `bundle.Policies[p.Name] = p`, in `ReadDir` (filename) order. A second file whose root element has the same `name` attribute replaces the first, with no error. Apigee rejects such a bundle on import. A reviewer who opens `Verify-Key.xml` sees a VerifyAPIKey, while the Step `Verify-Key` actually runs whatever `zz-*.xml` declares.
