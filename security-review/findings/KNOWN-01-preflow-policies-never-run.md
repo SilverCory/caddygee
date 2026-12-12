@@ -9,7 +9,7 @@
 | Affects | master (fixed in the fix/preflow-scope working tree) |
 | Attacker | Unauthenticated internet client |
 | CWE | CWE-696 Incorrect Behavior Order; CWE-863 Incorrect Authorization |
-| Status | Open on master; fixed on fix/preflow-scope (uncommitted); advisory GHSA-jwh6-crp5-pg6r |
+| Status | Fixed on security/fixes (from fix/preflow-scope); advisory GHSA-jwh6-crp5-pg6r |
 
 ## Summary
 PreFlow steps were emitted as a top-level `route` with no matcher. Caddy's Caddyfile adapter sorts routes with matchers before routes without, so the flow route proxied the request before the PreFlow route was reached. Any key, token, quota or spike-arrest check in PreFlow was skipped.

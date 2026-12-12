@@ -853,7 +853,6 @@ func trnKnown01Check(t *testing.T, url string, orders, payments *trnBackend) {
 }
 
 func TestSecurity_KNOWN01_PreFlowRunsAndIsScopedCaddyfile(t *testing.T) {
-	securitytest.Open(t, "KNOWN-01")
 	orders, payments := newTRNBackend(t, "orders"), newTRNBackend(t, "payments")
 	o, p := trnKnown01Bundles(t, orders.URL, payments.URL)
 	var frags []string
@@ -890,7 +889,6 @@ func trnServeJSON(t *testing.T, b trnBundle) string {
 }
 
 func TestSecurity_KNOWN01_PreFlowRunsAndIsScopedJSON(t *testing.T) {
-	securitytest.Open(t, "KNOWN-01")
 	t.Run("flows run after PreFlow", func(t *testing.T) {
 		orders := newTRNBackend(t, "orders")
 		url := trnServeJSON(t, trnBundle{
