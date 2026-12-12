@@ -9,7 +9,7 @@
 | Affects | master; the closed PR #9 made it worse; PR #10 fixes it |
 | Attacker | Internet client holding any valid API key |
 | CWE | CWE-863 Incorrect Authorization |
-| Status | Open on master; fix in PR #10 |
+| Status | Fixed on release (PR #10 merged; base_path required, also inside nested flow routes) |
 
 ## Summary
 Products were matched against the request path at the point the policy ran. Transpiled routes strip the base path first, so a key whose product covered the stripped path was accepted by a different proxy. PR #9's attempt to also accept the path the client sent widened this further.

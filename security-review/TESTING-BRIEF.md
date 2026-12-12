@@ -29,7 +29,7 @@ Work in the worktree `/home/cory/Documents/Workspaces/caddygee-security`, which 
 | Speed | Unit tests should be fast. Prefer unit tests over the integration harness where the finding can be shown at that level |
 | Untestable findings | Some can't be tested in Go, such as docs, IAM, or GCP behaviour. Say so in your report and suggest a CI check instead (e.g. a test that parses `.github/workflows/*.yml`) |
 
-Code that only exists on a PR branch (#10 `fix/verify-api-key-base-path`, #11 `feat/consumers-sync`) doesn't compile on master. Write those tests under `security-review/_pending-tests/<branch-name>/<path as it would be in the repo>`, then check they compile and fail by copying them into a temporary `git worktree` of that branch under your scratch dir. Remove the worktree afterwards.
+Code that only exists on a PR branch (#10 `fix/verify-api-key-base-path`, #11 `feat/consumers-sync`) doesn't compile on master. Write those tests under `security-review/_pending-tests/<branch-name>/<path as it would be in the repo> (all since moved into the tree on `release`)`, then check they compile and fail by copying them into a temporary `git worktree` of that branch under your scratch dir. Remove the worktree afterwards.
 
 ## Verify every test
 

@@ -36,8 +36,8 @@ Fixing the findings one at a time won't close them. For example, allowlisting Ca
 | [SRV-01](findings/SRV-01-tenant-fragment-unrestricted-caddyfile.md) | Critical | Tenant fragments are unrestricted Caddyfile, exposing the admin API, secrets, files and the metadata server | master, fix/preflow-scope, #10, #11 | Fixed on security/fixes (fragment policy; admin API on a Unix socket) |
 | [SUP-01](findings/SUP-01-admin-api-reachable-from-fragments.md) | Critical | Caddy admin API on TCP loopback with no auth is reachable through a tenant fragment | master, fix/preflow-scope, #10, #11 | Duplicate of SRV-01; fixed with it on security/fixes |
 | [AUTH-01](findings/AUTH-01-api-key-no-tenant-binding.md) | High | API keys are not bound to a tenant, so a product with empty or `/` base paths unlocks every proxy on the gateway | master, fix/preflow-scope, #10, #11 | Fixed on security/fixes (apps and products bound to a project; a `/` product still covers its own project's routes, see CLI-05) |
-| [AUTH-02](findings/AUTH-02-pr10-base-path-lost-in-subroutes.md) | High | PR #10 base_path is not set on flow-level VerifyAPIKey once merged with the PreFlow fix, so K-2 comes back | #10 merged with fix/preflow-scope (whichever lands second); #10 alone for hand-written routes | Open |
-| [KNOWN-02](findings/KNOWN-02-api-key-product-matched-on-rewritten-path.md) | High | API key products matched against a path rewrites can change | master; the closed PR #9 made it worse; PR #10 fixes it | Open on master; fix in PR #10 |
+| [AUTH-02](findings/AUTH-02-pr10-base-path-lost-in-subroutes.md) | High | PR #10 base_path is not set on flow-level VerifyAPIKey once merged with the PreFlow fix, so K-2 comes back | #10 merged with fix/preflow-scope (whichever lands second); #10 alone for hand-written routes | Fixed on release (base_path set inside nested flow routes; verify_api_key without base_path fails closed) |
+| [KNOWN-02](findings/KNOWN-02-api-key-product-matched-on-rewritten-path.md) | High | API key products matched against a path rewrites can change | master; the closed PR #9 made it worse; PR #10 fixes it | Fixed on release (PR #10 merged; base_path required, also inside nested flow routes) |
 | [POL-01](findings/POL-01-preflow-pathsuffix-full-path.md) | High | PreFlow `when` conditions see the full path as `proxy.pathsuffix`, so path-guarded PreFlow steps are skipped | fix/preflow-scope (on master PreFlow does not run at all, K-1) | Open |
 | [POL-02](findings/POL-02-callout-id-token-any-audience-any-url.md) | High | `service_callout` and `google_auth` send the gateway's ID token for any audience to any URL | master, fix/preflow-scope, #10, #11 | Fixed on security/fixes (audience bound to the destination host over HTTPS; each audience owned by one project) |
 | [POL-03](findings/POL-03-kvm-unscoped-firestore-read.md) | High | KVM `map_name` and `collection` are unscoped, so a proxy can read any tenant's KVM or any Firestore document | master, fix/preflow-scope, #10, #11 | Fixed on security/fixes (maps stored per project; collection not settable; gateway flow variables protected) |
@@ -55,7 +55,7 @@ Fixing the findings one at a time won't close them. For example, allowlisting Ca
 | [AUTH-05](findings/AUTH-05-google-idtoken-empty-allowlist-open.md) | Medium | `verify_google_idtoken` with no allowed_emails accepts any Google account on the internet | master, fix/preflow-scope, #10, #11 | Open |
 | [AUTH-11](findings/AUTH-11-gateway-audience-id-token-forwarded-upstream.md) | Medium | Callers' gateway-audience ID tokens are forwarded to tenant upstreams, which can replay them against /deploy and other proxies | master, fix/preflow-scope, #10, #11 | Open |
 | [AUTH-12](findings/AUTH-12-duplicate-authorization-headers-forwarded.md) | Medium | Only the first Authorization header is verified, but every Authorization header is forwarded upstream | master, fix/preflow-scope, #10, #11 | Open |
-| [CLI-01](findings/CLI-01-consumers-prune-project-global.md) | Medium | `consumers sync --prune` deletes every other pipeline's apps, keys, secrets and products in the project | #11 | Fixed on feat/consumers-sync (prune only removes the owner project's documents) |
+| [CLI-01](findings/CLI-01-consumers-prune-project-global.md) | Medium | `consumers sync --prune` deletes every other pipeline's apps, keys, secrets and products in the project | #11 | Fixed on release (prune only removes the owner project's documents) |
 | [CLI-02](findings/CLI-02-consumers-name-collision-takeover.md) | Medium | Consumers file with a colliding folder name takes over another owner's key secret readers and product | #11 | Open |
 | [CLI-03](findings/CLI-03-consumers-prune-empty-set.md) | Medium | `consumers sync --prune` with a mistyped `--file` or empty `--dir` deletes every managed key and secret | #11 | Open |
 | [CLI-05](findings/CLI-05-consumers-root-base-path-product-covers-all.md) | Medium | A proxy at base path `/` gets a product whose keys are accepted by every proxy on the gateway | #10, #11 | Open |
@@ -120,23 +120,13 @@ Fixing the findings one at a time won't close them. For example, allowlisting Ca
 
 ## Branch notes
 
-| Branch | Note |
-|---|---|
-| fix/preflow-scope (uncommitted) | Fixes KNOWN-01. POL-01 (PreFlow conditions see the full path), TRN-07 (PostFlow only runs when no flow matched) and TRN-08 (unmatched requests fall through to the next proxy) are gaps in this fix |
-| #10 fix/verify-api-key-base-path | Fixes KNOWN-02. AUTH-02: once merged with fix/preflow-scope, `base_path` must also be set inside nested flow routes |
-| #11 feat/consumers-sync | CLI-01, CLI-02, CLI-03, CLI-04, CLI-05, CLI-07, CLI-08 and CLI-09 should be resolved before merging |
+`release` holds everything: master, the PreFlow fix, #10, #11, this review, its tests, and the fixes. A finding marked "Fixed on security/fixes" or "Fixed on release" is fixed on `release`.
 
 ## Tests
 
 Every finding that can be tested in Go has a `TestSecurity_<ID>_*` test, and most areas also have fuzz targets. Tests for open findings call `securitytest.Open` and skip, so CI stays green. Run them with `CADDYGEE_SECURITY_RUN_OPEN=1` to see what is still vulnerable, and remove the call in the change that fixes the finding. [docs/security-standards.md](../docs/security-standards.md) explains how to run them.
 
-Tests for code that only exists on a PR branch are in [_pending-tests/](_pending-tests/), laid out as they'll sit on that branch. Go ignores the directory until they're moved in.
-
-| Branch | Pending tests |
-|---|---|
-| fix/preflow-scope | POL-01 (needs `internal/securitytest` on the branch) |
-| fix/verify-api-key-base-path (#10) | AUTH-02, CLI-05 |
-| feat/consumers-sync (#11) | CLI-01, CLI-02, CLI-03, CLI-04, CLI-05, CLI-07, CLI-09, CLI-10 |
+Every test is in the tree on the `release` branch, which merges the PreFlow fix, #10 and #11.
 
 These can't be tested in Go, and need a deployed or manual check:
 - CLI-08 (IAM recommendations in the docs)

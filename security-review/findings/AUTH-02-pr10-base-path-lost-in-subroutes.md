@@ -9,7 +9,7 @@
 | Affects | #10 merged with fix/preflow-scope (whichever lands second); #10 alone for hand-written routes |
 | Attacker | Unauthenticated internet client holding any valid key for another proxy |
 | CWE | CWE-863 Incorrect Authorization |
-| Status | Open |
+| Status | Fixed on release (base_path set inside nested flow routes; verify_api_key without base_path fails closed) |
 
 ## Summary
 PR #10 fixes K-2 by stamping the proxy's base path into each `verify_api_key`. Its tree walk only descends into `ConditionalHandler`. The PreFlow fix nests every Flow and PostFlow under a `SubrouteHandler` placed after `uri strip_prefix`. After both land, a `VerifyAPIKey` step in a Flow or PostFlow gets no `base_path`, falls back to the rewritten `r.URL.Path`, and K-2 is back. A key for `/payments` is accepted by `/orders` at `/orders/payments/...`.
