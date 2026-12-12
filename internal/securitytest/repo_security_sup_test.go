@@ -348,7 +348,6 @@ func TestSecurity_SUP06_FinalImageRunsAsNonRoot(t *testing.T) {
 }
 
 func TestSecurity_SUP06_DeployPortNotExposedOrBoundToAllInterfaces(t *testing.T) {
-	securitytest.Open(t, "SUP-06")
 	stages := supDockerStages(t, "Dockerfile")
 	for _, l := range stages[len(stages)-1].lines {
 		fs := strings.Fields(l)

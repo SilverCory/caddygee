@@ -446,7 +446,6 @@ func TestSecurity_SRV04_ValidationErrorsDoNotDiscloseFilesOrEnv(t *testing.T) {
 // ─── SRV-05: admin endpoints need an allowed caller and tenant scoping ───────
 
 func TestSecurity_SRV05_DebugTokenRequiresAllowedCaller(t *testing.T) {
-	securitytest.Open(t, "SRV-05")
 	useTestGoogleKeys(t)
 	s := &deployServer{
 		audience:        "https://gateway.example.com",
@@ -494,7 +493,6 @@ func srvAdminCall(t *testing.T, s *deployServer, h http.HandlerFunc, method, pat
 }
 
 func TestSecurity_SRV05_AppCannotBeCreatedForAnotherProjectsProduct(t *testing.T) {
-	securitytest.Open(t, "SRV-05")
 	s := srvAdminServer(t)
 	product := fmt.Sprintf("srv05-orders-%d", time.Now().UnixNano())
 	if rec := srvAdminCall(t, s, s.handleProducts, http.MethodPost, "/products", "a@project-a.iam.gserviceaccount.com",
@@ -513,7 +511,6 @@ func TestSecurity_SRV05_AppCannotBeCreatedForAnotherProjectsProduct(t *testing.T
 }
 
 func TestSecurity_SRV05_ProductCannotBeOverwrittenByAnotherProject(t *testing.T) {
-	securitytest.Open(t, "SRV-05")
 	s := srvAdminServer(t)
 	product := fmt.Sprintf("srv05-payments-%d", time.Now().UnixNano())
 	if rec := srvAdminCall(t, s, s.handleProducts, http.MethodPost, "/products", "a@project-a.iam.gserviceaccount.com",

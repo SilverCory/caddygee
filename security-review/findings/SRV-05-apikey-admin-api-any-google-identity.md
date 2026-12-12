@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | anyone with a Google account who can reach port 9090 (directly, or through a tenant fragment, see SRV-01) |
 | CWE | CWE-862 Missing Authorization |
-| Status | Open |
+| Status | Fixed on security/fixes (admin allowlist failing closed; records scoped to the caller's project; deploy server on 127.0.0.1 and 9090 no longer exposed) |
 
 ## Summary
 The API key admin API and debug-token endpoints authenticate with `verifyDebugCaller`, which accepts any valid Google ID token for the audience and ignores `CADDYGEE_ALLOWED_CALLERS`. There is no notion of an owning tenant, so any caller can mint API keys for any product, rewrite any product's `base_paths` and quota, and revoke any app. The server listens on all interfaces and the image exposes the port.

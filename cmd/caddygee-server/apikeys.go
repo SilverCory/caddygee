@@ -5,11 +5,9 @@ import (
 	"crypto/rand"
 	"encoding/base32"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"log"
 	"net/http"
-	"regexp"
 	"strings"
 	"time"
 
@@ -39,19 +37,10 @@ func (s *deployServer) requireFS(w http.ResponseWriter) bool {
 	return true
 }
 
-func (s *deployServer) requireAuth(w http.ResponseWriter, r *http.Request) (email string, ok bool) {
-	e, _, err := s.verifyDebugCaller(r)
-	if err != nil {
-		log.Printf("API key mgmt auth failed: %v", err)
-		http.Error(w, "unauthorized", http.StatusUnauthorized)
-		return "", false
-	}
-	return e, true
-}
-
 // ─── Developers ───────────────────────────────────────────────────────────────
 
 type developerDoc struct {
+	Project   string    `firestore:"project" json:"project"`
 	Email     string    `firestore:"email" json:"email"`
 	FirstName string    `firestore:"first_name" json:"first_name"`
 	LastName  string    `firestore:"last_name" json:"last_name"`
@@ -65,10 +54,11 @@ func (s *deployServer) handleDevelopers(w http.ResponseWriter, r *http.Request) 
 	if !s.requireFS(w) {
 		return
 	}
-	email, ok := s.requireAuth(w, r)
+	caller, ok := s.requireAuth(w, r)
 	if !ok {
 		return
 	}
+	email := caller.email
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -78,6 +68,7 @@ func (s *deployServer) handleDevelopers(w http.ResponseWriter, r *http.Request) 
 		Email     string `json:"email"`
 		FirstName string `json:"first_name"`
 		LastName  string `json:"last_name"`
+		Project   string `json:"project"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "invalid JSON body", http.StatusBadRequest)
@@ -88,12 +79,22 @@ func (s *deployServer) handleDevelopers(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
+	project, err := caller.ownerProject(req.Project)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	devID := slugID(req.Email)
+	if s.existingOwnedByOther(r.Context(), caller, "developers", devID) {
+		http.Error(w, "a developer with that email belongs to another project", http.StatusConflict)
+		return
+	}
 	doc := developerDoc{
 		Email:     req.Email,
 		FirstName: req.FirstName,
 		LastName:  req.LastName,
 		Status:    "active",
+		Project:   project,
 		CreatedBy: email,
 		CreatedAt: time.Now().UTC(),
 	}
@@ -118,7 +119,8 @@ func (s *deployServer) handleDeveloper(w http.ResponseWriter, r *http.Request) {
 	if !s.requireFS(w) {
 		return
 	}
-	if _, ok := s.requireAuth(w, r); !ok {
+	caller, ok := s.requireAuth(w, r)
+	if !ok {
 		return
 	}
 
@@ -129,6 +131,9 @@ func (s *deployServer) handleDeveloper(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
+	if !s.requireOwned(ctx, w, caller, "developers", devID) {
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		snap, err := s.fsClient.Collection("developers").Doc(devID).Get(ctx)
@@ -195,10 +200,11 @@ func (s *deployServer) handleApps(w http.ResponseWriter, r *http.Request) {
 	if !s.requireFS(w) {
 		return
 	}
-	email, ok := s.requireAuth(w, r)
+	caller, ok := s.requireAuth(w, r)
 	if !ok {
 		return
 	}
+	email := caller.email
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -218,7 +224,7 @@ func (s *deployServer) handleApps(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "name and developer_id are required", http.StatusBadRequest)
 		return
 	}
-	project, err := ownerProject(email, req.Project)
+	project, err := caller.ownerProject(req.Project)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -288,7 +294,8 @@ func (s *deployServer) handleApp(w http.ResponseWriter, r *http.Request) {
 	if !s.requireFS(w) {
 		return
 	}
-	if _, ok := s.requireAuth(w, r); !ok {
+	caller, ok := s.requireAuth(w, r)
+	if !ok {
 		return
 	}
 
@@ -306,6 +313,9 @@ func (s *deployServer) handleApp(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
+	if !s.requireOwned(ctx, w, caller, "apps", appID) {
+		return
+	}
 
 	switch {
 	case r.Method == http.MethodGet && action == "":
@@ -415,10 +425,11 @@ func (s *deployServer) handleProducts(w http.ResponseWriter, r *http.Request) {
 	if !s.requireFS(w) {
 		return
 	}
-	email, ok := s.requireAuth(w, r)
+	caller, ok := s.requireAuth(w, r)
 	if !ok {
 		return
 	}
+	email := caller.email
 	if r.Method != http.MethodPost {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
@@ -442,17 +453,15 @@ func (s *deployServer) handleProducts(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	project, err := ownerProject(email, req.Project)
+	project, err := caller.ownerProject(req.Project)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	productID := slugID(req.Name)
-	if existing, err := s.fsClient.Collection("api_products").Doc(productID).Get(r.Context()); err == nil {
-		if p, _ := existing.Data()["project"].(string); p != project {
-			http.Error(w, "a product with that name belongs to another project", http.StatusConflict)
-			return
-		}
+	if s.existingOwnedByOther(r.Context(), caller, "api_products", productID) {
+		http.Error(w, "a product with that name belongs to another project", http.StatusConflict)
+		return
 	}
 	doc := productDoc{
 		Name:          req.Name,
@@ -490,7 +499,8 @@ func (s *deployServer) handleProduct(w http.ResponseWriter, r *http.Request) {
 	if !s.requireFS(w) {
 		return
 	}
-	if _, ok := s.requireAuth(w, r); !ok {
+	caller, ok := s.requireAuth(w, r)
+	if !ok {
 		return
 	}
 
@@ -501,6 +511,9 @@ func (s *deployServer) handleProduct(w http.ResponseWriter, r *http.Request) {
 	}
 
 	ctx := r.Context()
+	if !s.requireOwned(ctx, w, caller, "api_products", productID) {
+		return
+	}
 	switch r.Method {
 	case http.MethodGet:
 		snap, err := s.fsClient.Collection("api_products").Doc(productID).Get(ctx)
@@ -631,24 +644,6 @@ func slugID(s string) string {
 	}
 	return result
 }
-
-// ownerProject is the project a product or app belongs to: the caller's own
-// project when the caller is a service account, which can't name another, or
-// the project an operator names when calling as a user.
-func ownerProject(callerEmail, requested string) (string, error) {
-	if p := extractProjectFromEmail(callerEmail); p != "" {
-		if requested != "" && requested != p {
-			return "", fmt.Errorf("a service account can only manage its own project %q", p)
-		}
-		return p, nil
-	}
-	if !projectIDRE.MatchString(requested) {
-		return "", errors.New("project is required: the GCP project whose routes this belongs to")
-	}
-	return requested, nil
-}
-
-var projectIDRE = regexp.MustCompile(`^[a-z][a-z0-9-]{4,28}[a-z0-9]$`)
 
 // requireProductOf checks that a product exists and belongs to project, so
 // an app can't be given access to another project's routes.

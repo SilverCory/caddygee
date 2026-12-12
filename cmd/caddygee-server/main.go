@@ -87,6 +87,7 @@ func main() {
 	}
 
 	srv.allowedCallers = parseAllowedCallers(os.Getenv("CADDYGEE_ALLOWED_CALLERS"))
+	srv.adminCallers = parseAllowedCallers(os.Getenv("CADDYGEE_ADMIN_CALLERS"))
 	if bucket != "" && len(srv.allowedCallers) == 0 {
 		log.Printf("WARNING: CADDYGEE_ALLOWED_CALLERS not set — any service account with a token for this audience can deploy")
 	}
@@ -180,8 +181,10 @@ func main() {
 		w.WriteHeader(http.StatusOK)
 	})
 
-	log.Printf("caddygee-server listening on :%s", port)
-	if err := http.ListenAndServe(":"+port, mux); err != nil {
+	// Only Caddy (its /deploy route) and processes in the container reach the
+	// deploy server; the admin and debug-token endpoints aren't public.
+	log.Printf("caddygee-server listening on 127.0.0.1:%s", port)
+	if err := http.ListenAndServe("127.0.0.1:"+port, mux); err != nil {
 		log.Fatalf("server: %v", err)
 	}
 }
@@ -216,6 +219,7 @@ type deployServer struct {
 	loadedFingerprint string          // fingerprintOf the bucket when Caddy was last loaded; guarded by mu
 	loadedHash        string          // hashOf the Caddyfile Caddy is running; guarded by mu
 	allowedCallers    map[string]bool // CADDYGEE_ALLOWED_CALLERS; empty = any service account
+	adminCallers      map[string]bool // CADDYGEE_ADMIN_CALLERS: operators allowed to manage any project's API keys
 	policyMu          sync.Mutex
 	policyCache       map[string]policyResult // checkFragment results by fragment hash; guarded by policyMu
 	pathOwners        []pathOwner             // CADDYGEE_PATH_OWNERS
@@ -399,6 +403,9 @@ func (s *deployServer) handleDebugToken(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	email, sub, err := s.verifyDebugCaller(r)
+	if err == nil {
+		_, err = s.verifyAdminCaller(r)
+	}
 	if err != nil {
 		log.Printf("debug-token auth failed: %v", err)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)
@@ -429,7 +436,8 @@ func (s *deployServer) handleRevokeDebugToken(w http.ResponseWriter, r *http.Req
 		http.Error(w, "debug token management not configured (DEBUG_SIGNING_KEY not set)", http.StatusServiceUnavailable)
 		return
 	}
-	email, _, err := s.verifyDebugCaller(r)
+	caller, err := s.verifyAdminCaller(r)
+	email := caller.email
 	if err != nil {
 		log.Printf("debug-token/revoke auth failed: %v", err)
 		http.Error(w, "unauthorized", http.StatusUnauthorized)

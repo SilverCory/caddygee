@@ -41,7 +41,7 @@ Cloud Run: caddygee
 
 | Variable | Default | Purpose |
 |----------|---------|---------|
-| `DEPLOY_PORT` | `9090` | Port for the deploy server (Caddy proxies `/deploy` here) |
+| `DEPLOY_PORT` | `9090` | Port for the deploy server, on 127.0.0.1 only (Caddy proxies `/deploy` here) |
 | `CONFIG_BUCKET` | — | GCS bucket name for fragment storage |
 | `ENVIRONMENT_NAME` | — | Active Apigee environment — controls `when` routing (`preview`, `preprod`, `prod`) |
 | `CADDYGEE_AUDIENCE` | — | OIDC token audience for `/deploy` auth — must match the public service URL |
@@ -51,6 +51,7 @@ Cloud Run: caddygee
 | `FIRESTORE_DATABASE_ID` | `(default)` | Firestore database for `firestore_app` |
 | `CADDYGEE_ALLOWED_CALLERS` | Any service account | Comma-separated service account emails allowed to call `/deploy`. Unset, any Google service account that can mint a token for `CADDYGEE_AUDIENCE` can deploy, so set it in every real environment |
 | `CADDYGEE_PATH_OWNERS` | First project to use a prefix or audience owns it | Path prefixes and ID token audiences assigned to projects, as `project=/prefix,project=https://service-url`. Only the assigned project can route an assigned prefix (or anything under it) or have the gateway mint tokens for an assigned audience. Set it for the prefixes and services that matter, so no other project can claim them first |
+| `CADDYGEE_ADMIN_CALLERS` | Nobody | Operators who may manage any project's developers, apps and products through the admin API, and issue debug tokens. Service accounts in `CADDYGEE_ALLOWED_CALLERS` may manage only their own project's |
 | `CONFIG_SYNC_INTERVAL` | `30s` | How often each instance checks the bucket and reloads if fragments changed. `/deploy` reloads only the instance that serves it; this is how the rest catch up. `0` disables it |
 
 > `PORT` is injected automatically by Cloud Run and must not be set manually.
