@@ -8,6 +8,7 @@ import (
 	"strings"
 
 	"github.com/caddyserver/caddy/v2"
+	"github.com/caddyserver/caddy/v2/caddyconfig"
 	"github.com/caddyserver/caddy/v2/caddyconfig/caddyfile"
 	"github.com/caddyserver/caddy/v2/caddyconfig/httpcaddyfile"
 	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
@@ -150,52 +151,12 @@ func parseConditionalCaddyfile(h httpcaddyfile.Helper) (caddyhttp.MiddlewareHand
 					`{"handler":"google_auth","audience":%s}`,
 					jsonString(innerArgs[0]),
 				))
-			case "verify_jwt":
-				var algorithm, jwksURI, publicKey, issuer, audience, policyName string
-				for h.NextBlock(1) {
-					switch h.Val() {
-					case "algorithm":
-						if h.NextArg() {
-							algorithm = h.Val()
-						}
-					case "jwks_uri":
-						if h.NextArg() {
-							jwksURI = h.Val()
-						}
-					case "public_key":
-						if h.NextArg() {
-							publicKey = h.Val()
-						}
-					case "issuer":
-						if h.NextArg() {
-							issuer = h.Val()
-						}
-					case "audience":
-						if h.NextArg() {
-							audience = h.Val()
-						}
-					case "policy_name":
-						if h.NextArg() {
-							policyName = h.Val()
-						}
-					}
+			case "verify_jwt", "verify_google_idtoken":
+				inner, err := parseInnerAuthHandler(h, innerDirective)
+				if err != nil {
+					return nil, err
 				}
-				obj := fmt.Sprintf(`{"handler":"verify_jwt","algorithm":%s,"policy_name":%s`,
-					jsonString(algorithm), jsonString(policyName))
-				if jwksURI != "" {
-					obj += fmt.Sprintf(`,"jwks_uri":%s`, jsonString(jwksURI))
-				}
-				if publicKey != "" {
-					obj += fmt.Sprintf(`,"public_key":%s`, jsonString(publicKey))
-				}
-				if issuer != "" {
-					obj += fmt.Sprintf(`,"issuer":%s`, jsonString(issuer))
-				}
-				if audience != "" {
-					obj += fmt.Sprintf(`,"audience":%s`, jsonString(audience))
-				}
-				obj += `}`
-				c.Inner = json.RawMessage(obj)
+				c.Inner = inner
 			case "raise_fault":
 				var statusCode int
 				var body string
@@ -380,31 +341,6 @@ func parseConditionalCaddyfile(h httpcaddyfile.Helper) (caddyhttp.MiddlewareHand
 				}
 				obj += `}`
 				c.Inner = json.RawMessage(obj)
-			case "verify_google_idtoken":
-				var policyName, audience string
-				var allowedEmails []string
-				for h.NextBlock(1) {
-					switch h.Val() {
-					case "policy_name":
-						if h.NextArg() {
-							policyName = h.Val()
-						}
-					case "audience":
-						if h.NextArg() {
-							audience = h.Val()
-						}
-					case "allowed_emails":
-						allowedEmails = append(allowedEmails, h.RemainingArgs()...)
-					}
-				}
-				obj := fmt.Sprintf(`{"handler":"verify_google_idtoken","policy_name":%s,"audience":%s`,
-					jsonString(policyName), jsonString(audience))
-				if len(allowedEmails) > 0 {
-					b, _ := json.Marshal(allowedEmails)
-					obj += fmt.Sprintf(`,"allowed_emails":%s`, string(b))
-				}
-				obj += `}`
-				c.Inner = json.RawMessage(obj)
 			case "assign_message":
 				setHeaders := make(map[string]string)
 				addHeaders := make(map[string]string)
@@ -477,6 +413,28 @@ func parseConditionalCaddyfile(h httpcaddyfile.Helper) (caddyhttp.MiddlewareHand
 		return nil, fmt.Errorf("when: inner handler block is required")
 	}
 	return &c, nil
+}
+
+// parseInnerAuthHandler parses an auth policy inside a when block with the
+// module's own Caddyfile parser, so every check it configures is kept.
+func parseInnerAuthHandler(h httpcaddyfile.Helper, directive string) (json.RawMessage, error) {
+	sub := httpcaddyfile.Helper{Dispenser: h.NewFromNextSegment()}
+	var (
+		handler caddyhttp.MiddlewareHandler
+		err     error
+	)
+	switch directive {
+	case "verify_jwt":
+		handler, err = parseVerifyJWTCaddyfile(sub)
+	case "verify_google_idtoken":
+		handler, err = parseVerifyGoogleIDTokenCaddyfile(sub)
+	default:
+		return nil, fmt.Errorf("when: no parser for %s", directive)
+	}
+	if err != nil {
+		return nil, err
+	}
+	return caddyconfig.JSONModuleObject(handler, "handler", directive, nil), nil
 }
 
 // jsonString returns s as a JSON string literal.

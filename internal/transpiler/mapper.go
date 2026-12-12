@@ -516,7 +516,10 @@ func mapPolicyToHandler(pol apigee.Policy, bundle *apigee.Bundle, phase string) 
 			Config:     raw,
 		}, nil
 	case "VerifyJWT":
-		cfg := buildVerifyJWTConfig(pol)
+		cfg, err := buildVerifyJWTConfig(pol)
+		if err != nil {
+			return nil, err
+		}
 		raw, _ := json.Marshal(cfg)
 		return PolicyHandler{
 			Module:     "http.handlers.verify_jwt",
@@ -524,7 +527,10 @@ func mapPolicyToHandler(pol apigee.Policy, bundle *apigee.Bundle, phase string) 
 			Config:     raw,
 		}, nil
 	case "VerifyGoogleIDToken":
-		cfg := buildVerifyGoogleIDTokenConfig(pol)
+		cfg, err := buildVerifyGoogleIDTokenConfig(pol)
+		if err != nil {
+			return nil, err
+		}
 		raw, _ := json.Marshal(cfg)
 		return PolicyHandler{
 			Module:     "http.handlers.verify_google_idtoken",
@@ -643,7 +649,7 @@ type verifyGoogleIDTokenConfig struct {
 	AllowedEmails []string `json:"allowed_emails,omitempty"`
 }
 
-func buildVerifyGoogleIDTokenConfig(pol apigee.Policy) verifyGoogleIDTokenConfig {
+func buildVerifyGoogleIDTokenConfig(pol apigee.Policy) (verifyGoogleIDTokenConfig, error) {
 	vg := pol.VerifyGoogleIDToken
 	cfg := verifyGoogleIDTokenConfig{
 		PolicyName: pol.Name,
@@ -654,7 +660,10 @@ func buildVerifyGoogleIDTokenConfig(pol apigee.Policy) verifyGoogleIDTokenConfig
 			cfg.AllowedEmails = append(cfg.AllowedEmails, e)
 		}
 	}
-	return cfg
+	if len(cfg.AllowedEmails) == 0 {
+		return cfg, errors.New("<AllowedEmails> needs at least one <Email>: without it any Google account can call")
+	}
+	return cfg, nil
 }
 
 func buildServiceCalloutConfig(pol apigee.Policy) serviceCalloutConfig {
@@ -704,28 +713,6 @@ func buildRaiseFaultConfig(pol apigee.Policy) raiseFaultConfig {
 	return raiseFaultConfig{
 		StatusCode: code,
 		Body:       rf.FaultResponse.Set.Payload,
-	}
-}
-
-// verifyJWTConfig is the JSON shape consumed by verify_jwt.
-type verifyJWTConfig struct {
-	Algorithm  string `json:"algorithm"`
-	PublicKey  string `json:"public_key,omitempty"`
-	JWKSURI    string `json:"jwks_uri,omitempty"`
-	Issuer     string `json:"issuer,omitempty"`
-	Audience   string `json:"audience,omitempty"`
-	PolicyName string `json:"policy_name"`
-}
-
-func buildVerifyJWTConfig(pol apigee.Policy) verifyJWTConfig {
-	vj := pol.VerifyJWT
-	return verifyJWTConfig{
-		Algorithm:  vj.Algorithm,
-		PublicKey:  strings.TrimSpace(vj.PublicKey.Value),
-		JWKSURI:    vj.PublicKey.JWKS.URI,
-		Issuer:     vj.Issuer,
-		Audience:   vj.Audience,
-		PolicyName: pol.Name,
 	}
 }
 

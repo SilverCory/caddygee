@@ -390,6 +390,34 @@ func (e *cfEmitter) handler(h Handler, indent string) {
 				if cfg.Audience != "" {
 					e.line(in, "audience", e.arg(f("audience"), cfg.Audience))
 				}
+				if cfg.IssuerRef != "" {
+					e.line(in, "issuer_ref", e.arg(f("Issuer ref"), cfg.IssuerRef))
+				}
+				if cfg.AudienceRef != "" {
+					e.line(in, "audience_ref", e.arg(f("Audience ref"), cfg.AudienceRef))
+				}
+				if cfg.Subject != "" {
+					e.line(in, "subject", e.arg(f("Subject"), cfg.Subject))
+				}
+				if cfg.SubjectRef != "" {
+					e.line(in, "subject_ref", e.arg(f("Subject ref"), cfg.SubjectRef))
+				}
+				for _, c := range cfg.Claims {
+					where := f("Claim " + c.Name)
+					toks := []string{"claim", e.arg(where, c.Name), e.arg(where, c.Type)}
+					if c.Array {
+						toks = append(toks, "array")
+					}
+					if c.Ref != "" {
+						toks = append(toks, "ref", e.arg(where, c.Ref))
+					} else {
+						toks = append(toks, "value")
+						for _, val := range c.Values {
+							toks = append(toks, e.str(where, val))
+						}
+					}
+					e.line(in, toks...)
+				}
 				e.line(in, "policy_name", e.arg(f("name"), cfg.PolicyName))
 				e.line(indent, "}")
 				return

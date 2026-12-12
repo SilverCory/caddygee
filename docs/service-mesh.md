@@ -27,9 +27,10 @@ type VerifyGoogleIDToken struct {
     PolicyName string `json:"policy_name"`
     // Audience is this service's own Cloud Run URL — the expected `aud` claim.
     Audience string `json:"audience"`
-    // AllowedEmails, if non-empty, is an allowlist of service account emails.
-    // When empty, any Google-issued token with the right audience is accepted.
+    // AllowedEmails is the required allowlist of caller emails, exact or *@<domain>.
     AllowedEmails []string `json:"allowed_emails,omitempty"`
+    // ForwardToken keeps the verified token in Authorization for the upstream.
+    ForwardToken bool `json:"forward_token,omitempty"`
 
     logger *zap.Logger
 }
@@ -45,9 +46,10 @@ verify_google_idtoken {
 ```
 
 **How it works:**
-- Extracts Bearer token from `Authorization` header (reuses `extractBearer()` from `verify_jwt.go`)
+- Extracts the Bearer token from the `Authorization` header (`singleBearer()` in `verify_jwt.go`); more than one header or token gets 401
 - Calls `idtoken.Validate(ctx, token, audience)` — handles JWKS fetch, caching, signature, expiry, issuer, and audience in one call. No manual JWKS code needed.
-- If `AllowedEmails` is set, checks `payload.Claims["email"]` against the list; rejects with 403 if not found.
+- Checks `payload.Claims["email"]` against `AllowedEmails`, case-insensitively; rejects with 403 if not found. An empty allowlist fails `Provision`
+- Removes the `Authorization` header before calling the next handler, unless `forward_token` is set, so upstreams can't replay a token whose audience is the gateway
 - On success, stores into FlowState: `google_idtoken.<policy>.email`, `google_idtoken.<policy>.sub`, `google_idtoken.<policy>.hd`
 - On failure: 401 with `{"error":"unauthorized"}`
 

@@ -5,7 +5,6 @@ import (
 	"testing"
 
 	"caddygee/internal/apigee"
-	"caddygee/internal/securitytest"
 	"caddygee/internal/transpiler"
 )
 
@@ -19,7 +18,6 @@ func authTranspile(t *testing.T, bundle string) (string, error) {
 }
 
 func TestSecurity_AUTH03_VerifyJWTClaimConstraintsAreNotDropped(t *testing.T) {
-	securitytest.Open(t, "AUTH-03")
 	out, err := authTranspile(t, "jwt_ref")
 	if err != nil {
 		return // refusing to transpile an unenforceable policy is the secure outcome
@@ -32,7 +30,6 @@ func TestSecurity_AUTH03_VerifyJWTClaimConstraintsAreNotDropped(t *testing.T) {
 }
 
 func TestSecurity_AUTH05_GoogleIDTokenWithoutAllowlistFailsTranspile(t *testing.T) {
-	securitytest.Open(t, "AUTH-05")
 	out, err := authTranspile(t, "gidtoken_noallow")
 	if err == nil && !strings.Contains(out, "allow_any_google_account") {
 		t.Errorf("VerifyGoogleIDToken without <AllowedEmails> transpiled to an open policy that accepts any Google account:\n%s", out)

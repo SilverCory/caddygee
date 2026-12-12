@@ -113,7 +113,6 @@ func authBearer(tok string) *http.Request {
 // --- AUTH-04 ---------------------------------------------------------------
 
 func TestSecurity_AUTH04_NegativeKeyCacheIsBounded(t *testing.T) {
-	securitytest.Open(t, "AUTH-04")
 	c := newTTLCache[apiKeyDoc](5 * time.Minute)
 	var before, after runtime.MemStats
 	runtime.GC()
@@ -134,7 +133,6 @@ func TestSecurity_AUTH04_NegativeKeyCacheIsBounded(t *testing.T) {
 // --- AUTH-05 ---------------------------------------------------------------
 
 func TestSecurity_AUTH05_GoogleIDTokenRequiresAllowlist(t *testing.T) {
-	securitytest.Open(t, "AUTH-05")
 	v := &VerifyGoogleIDToken{PolicyName: "P", Audience: "https://gateway.example.com"}
 	if err := v.Provision(ZeroContext()); err == nil {
 		t.Error("verify_google_idtoken provisioned with no allowed_emails: any Google account on the internet can mint a token for this audience and pass")
@@ -305,7 +303,6 @@ func TestSecurity_AUTH09_UnknownSubdirectivesAreRejected(t *testing.T) {
 // --- AUTH-11 ---------------------------------------------------------------
 
 func TestSecurity_AUTH11_VerifiedIDTokenIsNotForwardedUpstream(t *testing.T) {
-	securitytest.Open(t, "AUTH-11")
 	orig := googleIDTokenValidate
 	defer func() { googleIDTokenValidate = orig }()
 	googleIDTokenValidate = func(_ context.Context, token, _ string) (string, string, string, error) {
@@ -578,7 +575,6 @@ func FuzzAuthCaddyfileParse(f *testing.F) {
 // --- AUTH-12 ---------------------------------------------------------------
 
 func TestSecurity_AUTH12_DuplicateAuthorizationHeadersAreNotForwarded(t *testing.T) {
-	securitytest.Open(t, "AUTH-12")
 	k, other, _ := authKeys(t)
 	valid := authSign(t, jose.RS256, k, "", authGoodClaims())
 	forgedClaims := authGoodClaims()
