@@ -264,6 +264,59 @@ func wrapFragment(matcher, project string, claims []pathClaim, fragment string) 
 		matcher, strings.Join(paths, " "), matcher, apigeecompat.TenantVar, project, fragment)
 }
 
+// mergeLoadable merges the plan's served fragments and checks Caddy can load
+// the result. Otherwise it serves fragments oldest first, moving each one that
+// stops the config loading into plan.rejected. A fragment stored before an
+// upgrade made a module stricter then can't stop new instances starting or
+// every deploy passing (SRV-06). It keeps its paths, so another project can't
+// take them while it's broken.
+func (s *deployServer) mergeLoadable(plan *fragmentPlan) (string, error) {
+	merged, err := mergeFragmentMap(plan.servedFragments(), s.mergeOptions())
+	if err != nil {
+		return "", err
+	}
+	if err := s.validateCaddyfile(merged); err == nil {
+		return merged, nil
+	}
+	candidates := plan.served
+	plan.served = map[string]fragmentClaims{}
+	for _, f := range plan.order {
+		claims, ok := candidates[f.name]
+		if !ok {
+			continue
+		}
+		plan.served[f.name] = claims
+		trial, err := mergeFragmentMap(plan.servedFragments(), s.mergeOptions())
+		if err == nil {
+			err = s.validateCaddyfile(trial)
+		}
+		if err != nil {
+			delete(plan.served, f.name)
+			plan.rejected[f.name] = "fragment not allowed: Caddy can't load it: " + lastLine(err.Error())
+		}
+	}
+	merged, err = mergeFragmentMap(plan.servedFragments(), s.mergeOptions())
+	if err != nil {
+		return "", err
+	}
+	if err := s.validateCaddyfile(merged); err != nil {
+		return "", fmt.Errorf("the config without the failing fragments still doesn't load: %w", err)
+	}
+	return merged, nil
+}
+
+// lastLine keeps the end of caddy's output, which holds the error.
+func lastLine(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.LastIndexByte(s, '\n'); i >= 0 {
+		s = s[i+1:]
+	}
+	if len(s) > 300 {
+		s = s[len(s)-300:]
+	}
+	return s
+}
+
 // storedFragments pairs fragment contents with their objects' creation times.
 func storedFragments(attrs []*storage.ObjectAttrs, contents map[string]string) []storedFragment {
 	var out []storedFragment

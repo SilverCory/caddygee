@@ -96,13 +96,14 @@ type fakeGCS struct {
 	mu      sync.RWMutex
 	objects map[string][]byte // key: "bucket/name"
 	gens    map[string]int64  // key: "bucket/name"
+	created map[string]time.Time
 	nextGen int64
 	srv     *httptest.Server
 	t       *testing.T
 }
 
 func newFakeGCS(t *testing.T) *fakeGCS {
-	f := &fakeGCS{objects: make(map[string][]byte), gens: make(map[string]int64), t: t}
+	f := &fakeGCS{objects: make(map[string][]byte), gens: make(map[string]int64), created: make(map[string]time.Time), t: t}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", f.handle)
 	f.srv = httptest.NewServer(mux)
@@ -120,6 +121,14 @@ func (f *fakeGCS) Put(bucket, name, content string) {
 	f.mu.Unlock()
 }
 
+// PutCreated stores an object with the given creation time.
+func (f *fakeGCS) PutCreated(bucket, name, content string, created time.Time) {
+	f.mu.Lock()
+	f.store(bucket+"/"+name, []byte(content))
+	f.created[bucket+"/"+name] = created
+	f.mu.Unlock()
+}
+
 // Delete removes an object directly (simulates another instance deleting it).
 func (f *fakeGCS) Delete(bucket, name string) {
 	f.mu.Lock()
@@ -133,6 +142,7 @@ func (f *fakeGCS) store(key string, content []byte) int64 {
 	f.nextGen++
 	f.objects[key] = content
 	f.gens[key] = f.nextGen
+	f.created[key] = time.Now()
 	return f.nextGen
 }
 
@@ -192,7 +202,7 @@ func (f *fakeGCS) handle(w http.ResponseWriter, r *http.Request) {
 			name = decoded
 		}
 		if r.Method == http.MethodDelete {
-			f.handleDelete(w, bucket, name)
+			f.handleDelete(w, r, bucket, name)
 		} else if r.URL.Query().Get("alt") == "media" {
 			f.handleDownload(w, r, bucket, name)
 		} else {
@@ -209,11 +219,12 @@ func (f *fakeGCS) handleBucket(w http.ResponseWriter, _ *http.Request, bucket st
 }
 
 type gcsObject struct {
-	Kind       string `json:"kind"`
-	Name       string `json:"name"`
-	Bucket     string `json:"bucket"`
-	Size       string `json:"size"`
-	Generation string `json:"generation,omitempty"`
+	Kind        string `json:"kind"`
+	Name        string `json:"name"`
+	Bucket      string `json:"bucket"`
+	Size        string `json:"size"`
+	Generation  string `json:"generation,omitempty"`
+	TimeCreated string `json:"timeCreated,omitempty"`
 }
 
 type gcsListResponse struct {
@@ -252,12 +263,13 @@ func (f *fakeGCS) handleMetadata(w http.ResponseWriter, _ *http.Request, bucket,
 	f.mu.RLock()
 	val, ok := f.objects[bucket+"/"+name]
 	gen := f.gens[bucket+"/"+name]
+	created := f.created[bucket+"/"+name]
 	f.mu.RUnlock()
 	if !ok {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	obj := gcsObject{Kind: "storage#object", Name: name, Bucket: bucket, Size: fmt.Sprint(len(val)), Generation: fmt.Sprint(gen)}
+	obj := gcsObject{Kind: "storage#object", Name: name, Bucket: bucket, Size: fmt.Sprint(len(val)), Generation: fmt.Sprint(gen), TimeCreated: created.UTC().Format(time.RFC3339Nano)}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(obj)
 }
@@ -341,6 +353,11 @@ func (f *fakeGCS) handleUpload(w http.ResponseWriter, r *http.Request, rest stri
 	}
 
 	f.mu.Lock()
+	if !f.generationMatches(r, bucket+"/"+name) {
+		f.mu.Unlock()
+		http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+		return
+	}
 	gen := f.store(bucket+"/"+name, content)
 	f.mu.Unlock()
 
@@ -796,8 +813,13 @@ func (l *testLog) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (f *fakeGCS) handleDelete(w http.ResponseWriter, bucket, name string) {
+func (f *fakeGCS) handleDelete(w http.ResponseWriter, r *http.Request, bucket, name string) {
 	f.mu.Lock()
+	if !f.generationMatches(r, bucket+"/"+name) {
+		f.mu.Unlock()
+		http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+		return
+	}
 	_, ok := f.objects[bucket+"/"+name]
 	delete(f.objects, bucket+"/"+name)
 	delete(f.gens, bucket+"/"+name)
@@ -807,4 +829,18 @@ func (f *fakeGCS) handleDelete(w http.ResponseWriter, bucket, name string) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// generationMatches applies an ifGenerationMatch precondition; 0 means the
+// object must not exist. Caller holds f.mu.
+func (f *fakeGCS) generationMatches(r *http.Request, key string) bool {
+	raw := r.URL.Query().Get("ifGenerationMatch")
+	if raw == "" {
+		return true
+	}
+	var want int64
+	if _, err := fmt.Sscan(raw, &want); err != nil {
+		return false
+	}
+	return f.gens[key] == want
 }

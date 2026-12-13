@@ -120,7 +120,11 @@ gcloud storage cat gs://<config-bucket>/<project-id>/my-api.caddyfile
 gcloud storage rm gs://<config-bucket>/<project-id>/my-api.caddyfile
 ```
 
-Every instance checks the bucket every `CONFIG_SYNC_INTERVAL` and reloads when a fragment is added, changed or removed, so editing the bucket directly takes effect without a restart. To force a full rebuild anyway, trigger a new revision:
+Every instance checks the bucket every `CONFIG_SYNC_INTERVAL` and reloads when a fragment is added, changed or removed, so editing the bucket directly takes effect without a restart.
+
+A stored fragment Caddy can't load, for example one deployed before an upgrade made a module stricter, is left out with a `WARNING: not serving stored fragment` log line, and the rest are served. `caddygee-server check` lists such fragments as `DROPPED`. It keeps its paths, so no other project can claim them until it is fixed or deleted.
+
+`/deploy` holds `gs://<config-bucket>/caddygee-deploy.lock` from reading the bucket until the fragment is stored, so deploys handled by different instances run one at a time. A deploy waits up to 60 seconds for the lock and then answers `503`. A lock older than 2 minutes is treated as left by a dead instance and removed. Don't create an object with that name. To force a full rebuild anyway, trigger a new revision:
 
 ```bash
 gcloud run services update caddygee \

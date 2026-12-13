@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | tenant with deploy rights; anyone with write access to the config bucket |
 | CWE | CWE-367 Time-of-check Time-of-use (TOCTOU) Race Condition |
-| Status | Open |
+| Status | Fixed on release (deploys take a lock object in the bucket; cold start, sync, check and /deploy leave out stored fragments Caddy can't load; named matchers are scoped by the ownership handle blocks) |
 
 ## Summary
 `s.mu` serialises deploys within one instance only. Two deploys handled by different Cloud Run instances each validate against a bucket that does not yet contain the other's fragment, and both are written. If the two fragments conflict (for example the same named matcher), the merged config is invalid. From then on every deploy from every tenant fails Gate 2, running instances stop syncing, and new instances crash at startup because cold start writes the merged Caddyfile without validating it.
@@ -45,3 +45,11 @@ Availability for all tenants: every subsequent deploy is rejected until an opera
 - Only merge objects whose names match `<project>/<ServiceNameRE>.caddyfile`.
 
 Regression test: put two individually valid fragments with the same matcher name in the fake GCS before starting the gateway and assert Caddy still starts and serves the non-conflicting routes.
+
+## Progress
+Fixed on release:
+- Each fragment is wrapped in its own `handle` block by path ownership (SRV-02), which scopes its named matchers, so tenants' matcher names no longer collide.
+- `/deploy` holds `caddygee-deploy.lock`, created with a does-not-exist precondition, from reading the bucket until the fragment is stored, so deploys on different instances can't both validate against a bucket missing the other's fragment. A lock older than 2 minutes is removed.
+- Cold start, the sync loop, `check` and `/deploy` validate the merged config. If it doesn't load, fragments are added oldest first and each one that stops it loading is left out and logged, keeping its paths. A new deploy that doesn't load with the rest is rejected with 422.
+
+Not done, by decision: merging only objects named `<project>/<service>.caddyfile`. The bucket is written only by `/deploy` and the deployment pipeline, so it is trusted.

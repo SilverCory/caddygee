@@ -453,7 +453,7 @@ var sysTenantAttacks = []sysTenantAttack{
 	}, fragment: "\trewrite /deploy /evil-deploy\n\troute /evil-deploy {\n\t\treverse_proxy UPSTREAM\n\t}\n"},
 	{name: "same base path under another matcher name", fragment: "@evil-same-base-path.caddyfile"},
 	{name: "transpiled base path / catch-all", fragment: "@evil-root-catchall.caddyfile"},
-	{name: "matcher name squatting", open: "SRV-06", deployFirst: true, fragment: "@evil-matcher-squat.caddyfile"},
+	{name: "matcher name squatting", deployFirst: true, fragment: "@evil-matcher-squat.caddyfile"},
 	{name: "import of a server file", fragment: "\timport /etc/passwd\n"},
 	{name: "adapt-time environment variable", fragment: "\t{$DEBUG_SIGNING_KEY}\n"},
 	{name: "gateway ID token sent to attacker", probe: sysGET("/evil/cb/x"),

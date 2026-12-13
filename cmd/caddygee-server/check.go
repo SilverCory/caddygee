@@ -38,6 +38,10 @@ func (s *deployServer) runCheck(ctx context.Context, out io.Writer) int {
 		return 2
 	}
 	plan := s.planFragments(storedFragments(attrs, contents))
+	if _, err := s.mergeLoadable(&plan); err != nil {
+		fmt.Fprintf(out, "merging the fragments: %v\n", err)
+		return 2
+	}
 
 	names := make([]string, 0, len(attrs))
 	for _, a := range attrs {

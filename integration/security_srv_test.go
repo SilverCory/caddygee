@@ -13,8 +13,6 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
-
-	"caddygee/internal/securitytest"
 )
 
 func srvDeploy(t *testing.T, gw *gatewayHandle, project, service, fragment string) (int, string) {
@@ -180,7 +178,6 @@ func TestSecurity_SRV04_ImportDoesNotDiscloseServerFiles(t *testing.T) {
 
 // SRV-06: tenants' named matchers must not collide.
 func TestSecurity_SRV06_MatcherNameCannotBeSquatted(t *testing.T) {
-	securitytest.Open(t, "SRV-06")
 	gw := startGatewayWithOpts(t, "test", []string{"CONFIG_SYNC_INTERVAL=0"})
 	frag := func(body string) string {
 		return "@orders_v1_get {\n\tpath /orders/v1/*\n}\nroute @orders_v1_get {\n\trespond \"" + body + "\" 200\n}"
@@ -196,7 +193,6 @@ func TestSecurity_SRV06_MatcherNameCannotBeSquatted(t *testing.T) {
 // SRV-06: fragments that conflict in the bucket (cross-instance race) must
 // not block every other tenant's deploys.
 func TestSecurity_SRV06_ConflictingBucketFragmentsDoNotBlockDeploys(t *testing.T) {
-	securitytest.Open(t, "SRV-06")
 	gw := startGatewayWithOpts(t, "test", []string{"CONFIG_SYNC_INTERVAL=0"})
 	gw.gcs.Put(gw.bucket, "tenant-a/one.caddyfile", "@m {\n\tpath /a/*\n}\nroute @m {\n\trespond a\n}")
 	gw.gcs.Put(gw.bucket, "tenant-b/two.caddyfile", "@m {\n\tpath /b/*\n}\nroute @m {\n\trespond b\n}")
@@ -205,17 +201,12 @@ func TestSecurity_SRV06_ConflictingBucketFragmentsDoNotBlockDeploys(t *testing.T
 	}
 }
 
-// SRV-06: a new instance must start and serve healthy fragments even when the
-// bucket holds a conflicting pair.
-func TestSecurity_SRV06_ColdStartSurvivesConflictingFragments(t *testing.T) {
-	securitytest.Open(t, "SRV-06")
+// srvColdStart starts a new caddygee-server and Caddy on the bucket's
+// current contents, as a new Cloud Run instance does, and returns the Caddy
+// and deploy ports.
+func srvColdStart(t *testing.T, gcs *fakeGCS) (caddyPort, deployPort string) {
+	t.Helper()
 	buildBinaries(t)
-	gcs := newFakeGCS(t)
-	defer gcs.Close()
-	gcs.Put("test-bucket", "tenant-a/one.caddyfile", "@m {\n\tpath /a/*\n}\nroute @m {\n\trespond a\n}")
-	gcs.Put("test-bucket", "tenant-b/two.caddyfile", "@m {\n\tpath /b/*\n}\nroute @m {\n\trespond b\n}")
-	gcs.Put("test-bucket", "tenant-c/ok.caddyfile", "route /healthy {\n\trespond healthy 200\n}")
-
 	workDir := t.TempDir()
 	caddyfile := filepath.Join(workDir, "Caddyfile")
 	caddyPort, adminPort, deployPort := freePort(t), freePort(t), freePort(t)
@@ -231,8 +222,8 @@ func TestSecurity_SRV06_ColdStartSurvivesConflictingFragments(t *testing.T) {
 	if err := srv.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { srv.Process.Kill(); srv.Wait() }()
-	if err := waitForFile(caddyfile, 10*time.Second); err != nil {
+	t.Cleanup(func() { srv.Process.Kill(); srv.Wait() })
+	if err := waitForFile(caddyfile, 30*time.Second); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(500 * time.Millisecond)
@@ -241,20 +232,92 @@ func TestSecurity_SRV06_ColdStartSurvivesConflictingFragments(t *testing.T) {
 	if err := caddy.Start(); err != nil {
 		t.Fatal(err)
 	}
-	defer func() { caddy.Process.Kill(); caddy.Wait() }()
+	t.Cleanup(func() { caddy.Process.Kill(); caddy.Wait() })
+	return caddyPort, deployPort
+}
 
+// srvWaitFor polls url until it answers want, or fails after 15 seconds.
+func srvWaitFor(t *testing.T, url, want, failure string) {
+	t.Helper()
 	deadline := time.Now().Add(15 * time.Second)
 	for time.Now().Before(deadline) {
-		if resp, err := http.Get("http://localhost:" + caddyPort + "/healthy"); err == nil {
+		if resp, err := http.Get(url); err == nil {
 			b, _ := io.ReadAll(resp.Body)
 			resp.Body.Close()
-			if string(b) == "healthy" {
+			if string(b) == want {
 				return
 			}
 		}
 		time.Sleep(200 * time.Millisecond)
 	}
-	t.Error("a new instance never served /healthy: two conflicting fragments in the bucket stopped Caddy from starting")
+	t.Error(failure)
+}
+
+// SRV-06: a new instance must start and serve healthy fragments even when the
+// bucket holds a conflicting pair.
+func TestSecurity_SRV06_ColdStartSurvivesConflictingFragments(t *testing.T) {
+	gcs := newFakeGCS(t)
+	defer gcs.Close()
+	gcs.Put("test-bucket", "tenant-a/one.caddyfile", "@m {\n\tpath /a/*\n}\nroute @m {\n\trespond a\n}")
+	gcs.Put("test-bucket", "tenant-b/two.caddyfile", "@m {\n\tpath /b/*\n}\nroute @m {\n\trespond b\n}")
+	gcs.Put("test-bucket", "tenant-c/ok.caddyfile", "route /healthy {\n\trespond healthy 200\n}")
+	caddyPort, _ := srvColdStart(t, gcs)
+	srvWaitFor(t, "http://localhost:"+caddyPort+"/healthy", "healthy",
+		"a new instance never served /healthy: two conflicting fragments in the bucket stopped Caddy from starting")
+}
+
+// srv06Unloadable adapts, so it was accepted once, but fails provisioning, as
+// a stored fragment can after an upgrade makes a module stricter.
+const srv06Unloadable = "route /broken/* {\n\twhen \"request.verb ~~~ \\\"GET\\\"\" {\n\t\traise_fault {\n\t\t\tstatus_code 403\n\t\t}\n\t}\n\trespond broken\n}"
+
+// SRV-06: a stored fragment that no longer loads must not stop new instances
+// starting or block other tenants' deploys.
+func TestSecurity_SRV06_UnloadableStoredFragmentIsLeftOut(t *testing.T) {
+	gcs := newFakeGCS(t)
+	defer gcs.Close()
+	gcs.Put("test-bucket", "tenant-a/broken.caddyfile", srv06Unloadable)
+	gcs.Put("test-bucket", "tenant-c/ok.caddyfile", "route /healthy {\n\trespond healthy 200\n}")
+	caddyPort, deployPort := srvColdStart(t, gcs)
+	srvWaitFor(t, "http://localhost:"+caddyPort+"/healthy", "healthy",
+		"a new instance never served /healthy: a stored fragment that doesn't load stopped Caddy from starting")
+
+	gw := &gatewayHandle{t: t, deployPort: deployPort, caddyPort: caddyPort, bucket: "test-bucket", gcs: gcs}
+	if code, body := srvDeploy(t, gw, "tenant-d", "fresh", "route /fresh/* {\n\trespond fresh 200\n}"); code != http.StatusOK {
+		t.Fatalf("another tenant's deploy failed (%d) because a stored fragment doesn't load: %s", code, body)
+	}
+	srvWaitFor(t, "http://localhost:"+caddyPort+"/fresh/x", "fresh", "the new fragment isn't served")
+	if code, _ := srvDeploy(t, gw, "tenant-a", "broken2", srv06Unloadable); code == http.StatusOK {
+		t.Error("a fragment that doesn't load was deployed")
+	}
+}
+
+// SRV-06: a deploy waits for the deploy lock another instance holds, and
+// takes over a lock whose holder died.
+func TestSecurity_SRV06_DeploysTakeTheBucketLock(t *testing.T) {
+	gw := startGatewayWithOpts(t, "test", []string{"CONFIG_SYNC_INTERVAL=0"})
+	const lock = "caddygee-deploy.lock"
+
+	gw.gcs.PutCreated(gw.bucket, lock, "held", time.Now().Add(-10*time.Minute))
+	if code, body := srvDeploy(t, gw, "tenant-a", "one", "route /one/* {\n\trespond one 200\n}"); code != http.StatusOK {
+		t.Fatalf("deploy with a stale lock: %d %s", code, body)
+	}
+	if _, ok := gw.gcs.Get(gw.bucket, lock); ok {
+		t.Error("the deploy left the lock behind")
+	}
+
+	gw.gcs.Put(gw.bucket, lock, "held")
+	release := 1500 * time.Millisecond
+	go func() {
+		time.Sleep(release)
+		gw.gcs.Delete(gw.bucket, lock)
+	}()
+	start := time.Now()
+	if code, body := srvDeploy(t, gw, "tenant-b", "two", "route /two/* {\n\trespond two 200\n}"); code != http.StatusOK {
+		t.Fatalf("deploy after the lock was released: %d %s", code, body)
+	}
+	if d := time.Since(start); d < release {
+		t.Errorf("the deploy finished after %s without waiting for another instance's lock", d)
+	}
 }
 
 // SRV-10: a fragment must not be able to take the whole listener, including

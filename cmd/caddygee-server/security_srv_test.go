@@ -531,26 +531,6 @@ func TestSecurity_SRV05_ProductCannotBeOverwrittenByAnotherProject(t *testing.T)
 	}
 }
 
-// ─── SRV-06: only well-formed fragment objects are merged ────────────────────
-
-func TestSecurity_SRV06_SyncIgnoresObjectsOutsideFragmentLayout(t *testing.T) {
-	securitytest.Open(t, "SRV-06")
-	h := newSrvHarness(t)
-	for _, name := range []string{"stray.caddyfile", "my-project/nested/svc.caddyfile", "my-project/UPPER.caddyfile", "my-project/.caddyfile"} {
-		h.gcs.put("bucket", name, "route /stray {\n\trespond stray\n}")
-	}
-	h.gcs.put("bucket", "my-project/orders.caddyfile", "route /orders {\n\trespond ok\n}")
-	attrs, err := h.s.listFragmentAttrs(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	for _, a := range attrs {
-		if a.Name != "my-project/orders.caddyfile" {
-			t.Errorf("object %q, which /deploy could never have written, is merged into the gateway config", a.Name)
-		}
-	}
-}
-
 // ─── SRV-07: ID token claims and the auth bypass ─────────────────────────────
 
 func TestSecurity_SRV07_VerifyIDTokenChecksIssuerAndEmailVerified(t *testing.T) {

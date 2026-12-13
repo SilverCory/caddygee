@@ -332,10 +332,25 @@ func (s *deployServer) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Held from reading the bucket until the fragment is stored, so the
+	// bucket can't change on another instance in between.
+	unlock, err := s.lockBucket(ctx)
+	if err != nil {
+		log.Printf("deploy lock for %s: %v", objName, err)
+		http.Error(w, "another deploy is in progress; retry", http.StatusServiceUnavailable)
+		return
+	}
+	defer unlock()
+
 	// --- Gate 2: validate merged config ---
 	merged, err := s.buildMergedCaddyfile(ctx, objName, fragment)
 	if errors.Is(err, errFragmentNotFound) {
 		http.Error(w, "fragment not found", http.StatusNotFound)
+		return
+	}
+	if errors.Is(err, errNotLoadable) {
+		log.Printf("gate2 validation failed for %s: %v", objName, err)
+		http.Error(w, "fragment can't be loaded with the deployed config", http.StatusUnprocessableEntity)
 		return
 	}
 	if isPolicyErr(err) {
@@ -346,11 +361,6 @@ func (s *deployServer) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		log.Printf("gate2 merge failed for %s: %v", objName, err)
 		http.Error(w, "merging fragments failed", http.StatusUnprocessableEntity)
-		return
-	}
-	if err := s.validateCaddyfile(merged); err != nil {
-		log.Printf("gate2 validation failed for %s: %v", objName, err)
-		http.Error(w, "fragment conflicts with the deployed config, for example a matcher name already in use", http.StatusUnprocessableEntity)
 		return
 	}
 
@@ -614,11 +624,25 @@ func (s *deployServer) buildMergedCaddyfile(ctx context.Context, objName string,
 			return "", &errPolicy{reason: strings.TrimPrefix(reason, "fragment not allowed: ")}
 		}
 	}
+	// Other fragments that no longer load are left out, as at cold start, so
+	// they don't block this deploy.
+	merged, err := s.mergeLoadable(&plan)
+	if err != nil {
+		return "", err
+	}
+	if newFragment != nil {
+		if reason, ok := plan.rejected[objName]; ok {
+			return "", fmt.Errorf("%w: %s", errNotLoadable, reason)
+		}
+	}
 	plan.logRejected(log.Printf)
-	return mergeFragmentMap(plan.servedFragments(), s.mergeOptions())
+	return merged, nil
 }
 
-var errFragmentNotFound = errors.New("fragment not found")
+var (
+	errFragmentNotFound = errors.New("fragment not found")
+	errNotLoadable      = errors.New("fragment can't be loaded with the deployed config")
+)
 
 // buildAndWriteCaddyfile fetches all fragments from GCS, merges, and writes to
 // disk. An empty bucket still yields a config with the /deploy route, so the
@@ -633,8 +657,8 @@ func (s *deployServer) buildAndWriteCaddyfile(ctx context.Context) error {
 		return fmt.Errorf("reading GCS fragments: %w", err)
 	}
 	plan := s.planFragments(storedFragments(attrs, fragments))
+	merged, err := s.mergeLoadable(&plan)
 	plan.logRejected(log.Printf)
-	merged, err := mergeFragmentMap(plan.servedFragments(), s.mergeOptions())
 	if err != nil {
 		return err
 	}
