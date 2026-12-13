@@ -72,7 +72,7 @@ func New(deployURL string, tokens oauth2.TokenSource, insecure bool) (*Client, e
 	default:
 		return nil, fmt.Errorf("URL %q must use https (--insecure allows http for local testing)", deployURL)
 	}
-	if u.Host == "" {
+	if u.Hostname() == "" {
 		return nil, fmt.Errorf("URL %q has no host", deployURL)
 	}
 	return &Client{
