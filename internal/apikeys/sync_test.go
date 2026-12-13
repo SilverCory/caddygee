@@ -145,8 +145,8 @@ func (e *env) sync(t *testing.T, apis []API, opts Options) string {
 	return out.String()
 }
 
-func olaAPI(consumers ...Consumer) []API {
-	return []API{{Name: "ola-api", BasePaths: []string{"/ola"}, Consumers: consumers}}
+func ordersAPIWith(consumers ...Consumer) []API {
+	return []API{{Name: "orders-api", BasePaths: []string{"/orders-api"}, Consumers: consumers}}
 }
 
 func bff(rotation int64, enabled bool, readers ...string) Consumer {
@@ -156,17 +156,17 @@ func bff(rotation int64, enabled bool, readers ...string) Consumer {
 	return Consumer{Name: "bff", Readers: readers, Rotation: rotation, Enabled: enabled}
 }
 
-const bffApp, bffSecret = "ola-api_bff", "apikey_ola-api_bff"
+const bffApp, bffSecret = "orders-api_bff", "apikey_orders-api_bff"
 
 func TestSyncCreatesProductAppKeyAndSecret(t *testing.T) {
 	e := newEnv()
-	e.sync(t, olaAPI(bff(1, true)), Options{})
+	e.sync(t, ordersAPIWith(bff(1, true)), Options{})
 
-	if p := e.store.products["ola-api"]; !slices.Equal(p.BasePaths, []string{"/ola"}) || p.ManagedBy != ManagedBy {
+	if p := e.store.products["orders-api"]; !slices.Equal(p.BasePaths, []string{"/orders-api"}) || p.ManagedBy != ManagedBy {
 		t.Errorf("product = %+v", p)
 	}
 	app := e.store.apps[bffApp]
-	if app.Status != "approved" || !slices.Equal(app.ProductIDs, []string{"ola-api"}) || app.Secret != bffSecret {
+	if app.Status != "approved" || !slices.Equal(app.ProductIDs, []string{"orders-api"}) || app.Secret != bffSecret {
 		t.Errorf("app = %+v", app)
 	}
 	raw := e.secrets.latest(bffSecret)
@@ -183,8 +183,8 @@ func TestSyncCreatesProductAppKeyAndSecret(t *testing.T) {
 
 func TestSyncIsIdempotent(t *testing.T) {
 	e := newEnv()
-	e.sync(t, olaAPI(bff(1, true)), Options{})
-	if out := e.sync(t, olaAPI(bff(1, true)), Options{}); out != "" {
+	e.sync(t, ordersAPIWith(bff(1, true)), Options{})
+	if out := e.sync(t, ordersAPIWith(bff(1, true)), Options{}); out != "" {
 		t.Errorf("second sync reported changes:\n%s", out)
 	}
 	if n := len(e.secrets.secrets[bffSecret].versions); n != 1 {
@@ -194,9 +194,9 @@ func TestSyncIsIdempotent(t *testing.T) {
 
 func TestSyncRotationReplacesKey(t *testing.T) {
 	e := newEnv()
-	e.sync(t, olaAPI(bff(1, true)), Options{})
+	e.sync(t, ordersAPIWith(bff(1, true)), Options{})
 	old := Hash(e.secrets.latest(bffSecret))
-	e.sync(t, olaAPI(bff(2, true)), Options{})
+	e.sync(t, ordersAPIWith(bff(2, true)), Options{})
 	newHash := Hash(e.secrets.latest(bffSecret))
 
 	if old == newHash {
@@ -212,9 +212,9 @@ func TestSyncRotationReplacesKey(t *testing.T) {
 
 func TestSyncDisableKeepsSecret(t *testing.T) {
 	e := newEnv()
-	e.sync(t, olaAPI(bff(1, true)), Options{})
+	e.sync(t, ordersAPIWith(bff(1, true)), Options{})
 	hash := e.store.apps[bffApp].ConsumerKey
-	e.sync(t, olaAPI(bff(1, false)), Options{})
+	e.sync(t, ordersAPIWith(bff(1, false)), Options{})
 
 	if e.store.keys[hash].Enabled || e.store.apps[bffApp].Status != "revoked" {
 		t.Errorf("key = %+v, app status %s", e.store.keys[hash], e.store.apps[bffApp].Status)
@@ -222,7 +222,7 @@ func TestSyncDisableKeepsSecret(t *testing.T) {
 	if _, ok := e.secrets.secrets[bffSecret]; !ok {
 		t.Error("secret removed")
 	}
-	e.sync(t, olaAPI(bff(1, true)), Options{})
+	e.sync(t, ordersAPIWith(bff(1, true)), Options{})
 	if !e.store.keys[hash].Enabled || e.store.apps[bffApp].ConsumerKey != hash {
 		t.Error("re-enabling didn't restore the same key")
 	}
@@ -230,8 +230,8 @@ func TestSyncDisableKeepsSecret(t *testing.T) {
 
 func TestSyncUpdatesReaders(t *testing.T) {
 	e := newEnv()
-	e.sync(t, olaAPI(bff(1, true)), Options{})
-	e.sync(t, olaAPI(bff(1, true, "group:team@example.com")), Options{})
+	e.sync(t, ordersAPIWith(bff(1, true)), Options{})
+	e.sync(t, ordersAPIWith(bff(1, true, "group:team@example.com")), Options{})
 	if got := e.secrets.secrets[bffSecret].readers; !slices.Equal(got, []string{"group:team@example.com"}) {
 		t.Errorf("readers = %v", got)
 	}
@@ -239,18 +239,18 @@ func TestSyncUpdatesReaders(t *testing.T) {
 
 func TestSyncEmptyFileKeepsProduct(t *testing.T) {
 	e := newEnv()
-	e.sync(t, olaAPI(), Options{Prune: true})
+	e.sync(t, ordersAPIWith(), Options{Prune: true})
 	if len(e.store.apps) != 0 || len(e.secrets.secrets) != 0 {
 		t.Errorf("created apps %v secrets %v with no consumers", e.store.apps, e.secrets.secrets)
 	}
-	if _, ok := e.store.products["ola-api"]; !ok {
+	if _, ok := e.store.products["orders-api"]; !ok {
 		t.Error("product not created")
 	}
 }
 
 func TestSyncPrune(t *testing.T) {
 	e := newEnv()
-	e.sync(t, olaAPI(bff(1, true)), Options{})
+	e.sync(t, ordersAPIWith(bff(1, true)), Options{})
 	hash := e.store.apps[bffApp].ConsumerKey
 	e.store.apps["manual"] = App{Name: "manual"}
 	e.store.products["manual"] = Product{Name: "manual"}
@@ -270,7 +270,7 @@ func TestSyncPrune(t *testing.T) {
 	if _, ok := e.secrets.secrets[bffSecret]; ok {
 		t.Error("secret not removed")
 	}
-	if _, ok := e.store.products["ola-api"]; ok {
+	if _, ok := e.store.products["orders-api"]; ok {
 		t.Error("product not removed")
 	}
 	if _, ok := e.store.apps["manual"]; !ok {
@@ -283,11 +283,11 @@ func TestSyncPrune(t *testing.T) {
 
 func TestSyncDryRunChangesNothing(t *testing.T) {
 	e := newEnv()
-	out := e.sync(t, olaAPI(bff(1, true)), Options{DryRun: true})
+	out := e.sync(t, ordersAPIWith(bff(1, true)), Options{DryRun: true})
 	if len(e.store.products)+len(e.store.apps)+len(e.store.keys)+len(e.secrets.secrets) != 0 {
 		t.Errorf("dry run wrote: %+v %+v", e.store, e.secrets.secrets)
 	}
-	for _, want := range []string{"product ola-api: create", "app ola-api_bff: create", "secret apikey_ola-api_bff: create"} {
+	for _, want := range []string{"product orders-api: create", "app orders-api_bff: create", "secret apikey_orders-api_bff: create"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("dry run output missing %q:\n%s", want, out)
 		}
@@ -296,9 +296,9 @@ func TestSyncDryRunChangesNothing(t *testing.T) {
 
 func TestSyncTakesOverUnmanagedProduct(t *testing.T) {
 	e := newEnv()
-	e.store.products["ola-api"] = Product{Name: "ola-api", BasePaths: []string{"/"}}
-	e.sync(t, olaAPI(), Options{})
-	if p := e.store.products["ola-api"]; p.ManagedBy != ManagedBy || !slices.Equal(p.BasePaths, []string{"/ola"}) {
+	e.store.products["orders-api"] = Product{Name: "orders-api", BasePaths: []string{"/"}}
+	e.sync(t, ordersAPIWith(), Options{})
+	if p := e.store.products["orders-api"]; p.ManagedBy != ManagedBy || !slices.Equal(p.BasePaths, []string{"/orders-api"}) {
 		t.Errorf("product = %+v", p)
 	}
 }
@@ -307,7 +307,7 @@ func TestSyncRefusesUnmanagedApp(t *testing.T) {
 	e := newEnv()
 	e.store.apps[bffApp] = App{Name: "someone else's"}
 	var out bytes.Buffer
-	err := Sync(context.Background(), e.store, e.secrets, olaAPI(bff(1, true)), Options{Owner: testOwner}, &out)
+	err := Sync(context.Background(), e.store, e.secrets, ordersAPIWith(bff(1, true)), Options{Owner: testOwner}, &out)
 	if err == nil || !strings.Contains(out.String(), "remove it or rename the consumer") {
 		t.Fatalf("err = %v, out:\n%s", err, out.String())
 	}
@@ -320,14 +320,14 @@ func TestSyncSecretFailureLeavesNoUsableKey(t *testing.T) {
 	e := newEnv()
 	e.secrets.failAdd = true
 	var out bytes.Buffer
-	if err := Sync(context.Background(), e.store, e.secrets, olaAPI(bff(1, true)), Options{Owner: testOwner}, &out); err == nil {
+	if err := Sync(context.Background(), e.store, e.secrets, ordersAPIWith(bff(1, true)), Options{Owner: testOwner}, &out); err == nil {
 		t.Fatal("want an error")
 	}
 	if len(e.store.keys) != 0 || len(e.store.apps) != 0 {
 		t.Errorf("Firestore has a key nobody can read: keys %v apps %v", e.store.keys, e.store.apps)
 	}
 	e.secrets.failAdd = false
-	e.sync(t, olaAPI(bff(1, true)), Options{})
+	e.sync(t, ordersAPIWith(bff(1, true)), Options{})
 	if len(e.store.keys) != 1 {
 		t.Errorf("retry left %d keys", len(e.store.keys))
 	}

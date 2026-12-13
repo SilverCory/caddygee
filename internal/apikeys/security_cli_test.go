@@ -120,7 +120,7 @@ func TestSecurity_CLI04_FailedRotationLeavesNoUntrackedKey(t *testing.T) {
 	st := &cliFailingStore{fakeStore: e.store}
 	var out bytes.Buffer
 	run := func(rot int64) error {
-		return Sync(context.Background(), st, e.secrets, olaAPI(bff(rot, true)), Options{Owner: "proj-default"}, &out)
+		return Sync(context.Background(), st, e.secrets, ordersAPIWith(bff(rot, true)), Options{Owner: "proj-default"}, &out)
 	}
 	if err := run(1); err != nil {
 		t.Fatal(err)
@@ -144,7 +144,7 @@ func TestSecurity_CLI05_RootBasePathRefused(t *testing.T) {
 		dir := t.TempDir()
 		writeProxy(t, dir, "orders", map[string]string{"consumers.yaml": "consumers:\n  web-app:\n    readers: [user:a@example.com]\n"})
 		p := filepath.Join(dir, "orders", "apiproxy", "proxies", "default.xml")
-		if err := os.WriteFile(p, []byte(strings.Replace(proxyXML, "<BasePath>/ola</BasePath>", bp, 1)), 0o644); err != nil {
+		if err := os.WriteFile(p, []byte(strings.Replace(proxyXML, "<BasePath>/orders-api</BasePath>", bp, 1)), 0o644); err != nil {
 			t.Fatal(err)
 		}
 		apis, err := Load(dir, "consumers.yaml")

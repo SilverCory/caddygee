@@ -9,7 +9,7 @@ import (
 )
 
 const proxyXML = `<ProxyEndpoint name="default">
-  <HTTPProxyConnection><BasePath>/ola</BasePath></HTTPProxyConnection>
+  <HTTPProxyConnection><BasePath>/orders-api</BasePath></HTTPProxyConnection>
   <RouteRules><RouteRule name="default"><TargetEndpoint>default</TargetEndpoint></RouteRule></RouteRules>
 </ProxyEndpoint>`
 
@@ -34,7 +34,7 @@ func writeProxy(t *testing.T, dir, api string, files map[string]string) {
 
 func TestLoad(t *testing.T) {
 	dir := t.TempDir()
-	writeProxy(t, dir, "ola-api", map[string]string{
+	writeProxy(t, dir, "orders-api", map[string]string{
 		"consumers-preview.yaml": `
 product:
   quota: 200/minute
@@ -42,8 +42,8 @@ consumers:
   app-bff:
     readers: [serviceAccount:bff@p.iam.gserviceaccount.com, group:team@example.com, group:team@example.com]
     rotation: 2
-  ola-john:
-    readers: [user:john@example.com]
+  orders-partner:
+    readers: [user:partner@example.com]
     enabled: false
 `,
 		"consumers-prod.yaml": "consumers:\n  prod-only:\n    readers: [user:p@example.com]\n",
@@ -59,7 +59,7 @@ consumers:
 		t.Fatalf("got %+v; want the empty file loaded with no consumers, and folders without the file skipped", apis)
 	}
 	api := apis[1]
-	if api.Name != "ola-api" || !slices.Equal(api.BasePaths, []string{"/ola"}) {
+	if api.Name != "orders-api" || !slices.Equal(api.BasePaths, []string{"/orders-api"}) {
 		t.Errorf("api = %+v", api)
 	}
 	if api.QuotaLimit != 200 || api.QuotaInterval != 1 || api.QuotaTimeUnit != "minute" {
@@ -68,13 +68,13 @@ consumers:
 	if len(api.Consumers) != 2 {
 		t.Fatalf("consumers = %+v; want only consumers-preview.yaml's", api.Consumers)
 	}
-	bff, john := api.Consumers[0], api.Consumers[1]
+	bff, partner := api.Consumers[0], api.Consumers[1]
 	if bff.Name != "app-bff" || bff.Rotation != 2 || !bff.Enabled ||
 		!slices.Equal(bff.Readers, []string{"group:team@example.com", "serviceAccount:bff@p.iam.gserviceaccount.com"}) {
 		t.Errorf("app-bff = %+v", bff)
 	}
-	if john.Rotation != 1 || john.Enabled {
-		t.Errorf("ola-john = %+v; want rotation 1 by default and disabled", john)
+	if partner.Rotation != 1 || partner.Enabled {
+		t.Errorf("orders-partner = %+v; want rotation 1 by default and disabled", partner)
 	}
 }
 
@@ -88,12 +88,12 @@ func TestLoadRejectsPathAsFileName(t *testing.T) {
 
 func TestLoadReportsEveryError(t *testing.T) {
 	dir := t.TempDir()
-	writeProxy(t, dir, "ola-api", map[string]string{DefaultFileName: `
+	writeProxy(t, dir, "orders-api", map[string]string{DefaultFileName: `
 product:
   quota: lots
 consumers:
   Bad_Name:
-    readers: [john@example.com]
+    readers: [partner@example.com]
   no-readers: {}
 `})
 	writeProxy(t, dir, "other-api", map[string]string{DefaultFileName: "consumers:\n  x:\n    environments: [preview]\n"})
@@ -105,7 +105,7 @@ consumers:
 	for _, want := range []string{
 		"product.quota",
 		"consumers.Bad_Name: consumer names",
-		`reader "john@example.com"`,
+		`reader "partner@example.com"`,
 		"consumers.no-readers: readers is required",
 		"other-api",
 		"field environments not found",

@@ -13,8 +13,8 @@ consumers:
   app-bff:
     readers:
       - serviceAccount:bff@my-project.iam.gserviceaccount.com
-  ola-john:
-    readers: [user:john@example.com]
+  orders-partner:
+    readers: [user:partner@example.com]
     rotation: 2            # raise to replace the key
     enabled: false         # revokes the key, keeps the secret
 ```
@@ -62,7 +62,7 @@ caddygee-cli consumers sync --dir proxies --file consumers-preview.yaml \
 A consumer reads its key with:
 
 ```sh
-gcloud secrets versions access latest --project my-preview-project --secret apikey_ola-api_app-bff
+gcloud secrets versions access latest --project my-preview-project --secret apikey_orders-api_app-bff
 ```
 
 ## Permissions

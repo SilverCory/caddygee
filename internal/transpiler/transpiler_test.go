@@ -289,7 +289,7 @@ func TestTranspile_BasePathMatchesBareAndSubpaths(t *testing.T) {
 		ProxyEndpoints: []apigee.ProxyEndpoint{
 			{
 				Name:                "default",
-				HTTPProxyConnection: apigee.HTTPProxyConnection{BasePath: "/ola"},
+				HTTPProxyConnection: apigee.HTTPProxyConnection{BasePath: "/orders-api"},
 				Flows: []apigee.Flow{
 					{Name: "Default"},
 				},
@@ -308,7 +308,7 @@ func TestTranspile_BasePathMatchesBareAndSubpaths(t *testing.T) {
 	if route.Matcher == nil {
 		t.Fatal("expected a matcher on the base-path flow")
 	}
-	want := map[string]bool{"/ola": false, "/ola/*": false}
+	want := map[string]bool{"/orders-api": false, "/orders-api/*": false}
 	for _, p := range route.Matcher.Paths {
 		if _, ok := want[p]; ok {
 			want[p] = true

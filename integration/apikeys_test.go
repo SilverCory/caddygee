@@ -71,7 +71,7 @@ func TestAPIKeys_SyncThenVerify(t *testing.T) {
 		return apikeys.Consumer{Name: name, Readers: []string{"user:a@example.com"}, Rotation: 1, Enabled: true}
 	}
 	apis := []apikeys.API{
-		{Name: "ola-api", BasePaths: []string{"/ola"}, Consumers: []apikeys.Consumer{consumer("app")}},
+		{Name: "orders-api", BasePaths: []string{"/orders-api"}, Consumers: []apikeys.Consumer{consumer("app")}},
 		{Name: "bff-api", BasePaths: []string{"/bff"}, Consumers: []apikeys.Consumer{consumer("app")}},
 	}
 	secrets := &memSecrets{versions: map[string][]string{}, readers: map[string][]string{}, owners: map[string]string{}}
@@ -81,7 +81,7 @@ func TestAPIKeys_SyncThenVerify(t *testing.T) {
 		t.Fatalf("sync: %v\n%s", err, out.String())
 	}
 	t.Log(out.String())
-	olaKey := secrets.latest(apikeys.SecretID(apikeys.AppID("ola-api", "app")))
+	ordersKey := secrets.latest(apikeys.SecretID(apikeys.AppID("orders-api", "app")))
 	bffKey := secrets.latest(apikeys.SecretID(apikeys.AppID("bff-api", "app")))
 
 	// A second sync against real Firestore finds nothing to change.
@@ -99,7 +99,7 @@ func TestAPIKeys_SyncThenVerify(t *testing.T) {
 		"FIRESTORE_PROJECT_ID=" + project,
 		"FIRESTORE_EMULATOR_HOST=" + emulator,
 	})
-	for _, name := range []string{"ola", "bff"} {
+	for _, name := range []string{"orders-api", "bff"} {
 		gw.DeployFragment(name, fmt.Sprintf(`
 	route /%[1]s/* {
 		flow_state
@@ -116,25 +116,25 @@ func TestAPIKeys_SyncThenVerify(t *testing.T) {
 		path, key string
 		want      int
 	}{
-		{"/ola/health", olaKey, http.StatusOK},
+		{"/orders-api/health", ordersKey, http.StatusOK},
 		{"/bff/health", bffKey, http.StatusOK},
-		{"/bff/health", olaKey, http.StatusUnauthorized},
-		{"/ola/health", bffKey, http.StatusUnauthorized},
-		{"/ola/health", "not-a-key", http.StatusUnauthorized},
+		{"/bff/health", ordersKey, http.StatusUnauthorized},
+		{"/orders-api/health", bffKey, http.StatusUnauthorized},
+		{"/orders-api/health", "not-a-key", http.StatusUnauthorized},
 	} {
 		resp := gw.GET(tc.path, "x-api-key", tc.key)
 		body, _ := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if resp.StatusCode != tc.want {
-			t.Errorf("GET %s with the %s key: got %d, want %d: %s", tc.path, keyName(tc.key, olaKey, bffKey), resp.StatusCode, tc.want, body)
+			t.Errorf("GET %s with the %s key: got %d, want %d: %s", tc.path, keyName(tc.key, ordersKey, bffKey), resp.StatusCode, tc.want, body)
 		}
 	}
 }
 
-func keyName(k, ola, bff string) string {
+func keyName(k, orders, bff string) string {
 	switch k {
-	case ola:
-		return "ola-api"
+	case orders:
+		return "orders-api"
 	case bff:
 		return "bff-api"
 	}
