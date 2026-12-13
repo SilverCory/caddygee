@@ -57,8 +57,10 @@ jobs:
           cache: true
 
       # Fails if a test still skips for a finding marked fixed, and lists every
-      # open finding in the job summary.
+      # open finding in the job summary. `shell: bash` adds pipefail, so the
+      # step fails when the test does, not only when tee does.
       - name: open findings
+        shell: bash
         run: |
           go test -count=1 -v -run TestOpenFindingsMatchReview ./internal/securitytest/ | tee open.log
           {
@@ -111,6 +113,28 @@ jobs:
           - { pkg: ./modules/apigeecompat, target: FuzzPOLExtractVarsProtectedNames }
           - { pkg: ./modules/apigeecompat, target: FuzzProductCovers }
           - { pkg: ./internal/apikeys, target: FuzzParseNaming }
+          # Round 2.
+          - { pkg: ./cmd/caddygee-server, target: FuzzSecurity_SRV2_ClaimCoversCaddyPathMatch }
+          - { pkg: ./cmd/caddygee-server, target: FuzzSecurity_SRV2_UpstreamCheckRejectsInternalDial }
+          - { pkg: ./cmd/caddygee-server, target: FuzzSYS2PlanServesDisjointClaims }
+          - { pkg: ./cmd/caddygee-server, target: FuzzSYS2OwnerHandlesAreMutuallyExclusive }
+          - { pkg: ./internal/apikeys, target: FuzzSyncOwnerIsolation }
+          - { pkg: ./internal/apikeys, target: FuzzConsumersFileReaders }
+          - { pkg: ./internal/deployclient, target: FuzzClientNeverFollowsRedirect }
+          - { pkg: ./internal/securitytest, target: FuzzSUPGovulncheckGateFailsOnUnlistedID }
+          - { pkg: ./internal/securitytest, target: FuzzSUPOpenCallAlwaysDetected }
+          - { pkg: ./internal/transpiler, target: FuzzTRN2StepConditionReachesWhenUnchanged }
+          - { pkg: ./internal/transpiler, target: FuzzTRN2QuotaIntervalCoversTimeUnit }
+          - { pkg: ./modules/apigeecompat, target: FuzzAUTH2EmailAllowlistAnchored }
+          - { pkg: ./modules/apigeecompat, target: FuzzAUTH2AudienceBindingSameHost }
+          - { pkg: ./modules/apigeecompat, target: FuzzAUTH2TTLCacheBudgets }
+          - { pkg: ./modules/apigeecompat, target: FuzzAUTH2SingleBearer }
+          - { pkg: ./modules/apigeecompat, target: FuzzPOL2PathGuardAcceptsOnlyCanonicalPaths }
+          - { pkg: ./modules/apigeecompat, target: FuzzPOL2RequestPathsSuffix }
+          - { pkg: ./modules/apigeecompat, target: FuzzPOL2QuotaCounterKeyDistinct }
+          - { pkg: ./modules/apigeecompat, target: FuzzPOL2FlowStepPathConditionsAgree }
+          - { pkg: ./modules/apigeecompat, target: FuzzTRN2MatchesPathFlowAgreesWithWhen }
+          - { pkg: ./modules/apigeecompat, target: FuzzTRN2JavaRegexFlowAgreesWithWhen }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
@@ -120,9 +144,16 @@ jobs:
           cache: true
 
       # Targets gated on an open finding skip. A crash leaves its input in
-      # testdata/fuzz/, uploaded below so it can be added as a seed.
+      # testdata/fuzz/, uploaded below so it can be added as a seed. `go test
+      # -fuzz` passes when the target doesn't exist, so check it with -list.
       - name: fuzz
-        run: go test ${{ matrix.pkg }} -run '^$' -fuzz '^${{ matrix.target }}$' -fuzztime 60s
+        shell: bash
+        env:
+          PKG: ${{ matrix.pkg }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          go test "$PKG" -list "^${TARGET}\$" | grep -qx "$TARGET" || { echo "::error::no fuzz target $TARGET in $PKG"; exit 1; }
+          go test "$PKG" -run '^$' -fuzz "^${TARGET}\$" -fuzztime 60s
 
       - name: upload failing input
         if: failure()
