@@ -9,7 +9,7 @@
 | Affects | #11 |
 | Attacker | Tenant (or second repo) able to run `consumers sync` against the shared Firestore project |
 | CWE | CWE-639 Authorization Bypass Through User-Controlled Key |
-| Status | Open |
+| Status | Fixed on release (sync refuses a key secret without its `managed-by` label or with another owner's `caddygee-owner` label) |
 
 ## Summary
 Product and app IDs come only from the proxy folder name and consumer name. A second consumers file using the same folder name (`payments`) and consumer name (`web`) is treated as the owner of the existing managed app: sync replaces the secret's `secretAccessor` binding with its own readers, so it can read the other owner's live API key, and rewrites the product's `base_paths` and quota from its own bundle.
@@ -39,4 +39,4 @@ Cross-tenant read of a live API key, and arbitrary widening or narrowing of whic
 Same owner scoping as CLI-01: record an owner on products, apps and secrets (label) and refuse to touch documents or secrets with a different owner, or namespace IDs by owner. Require the `managed-by` label (and owner) on an existing secret before adopting it. For unmanaged products, refuse takeover unless a flag is passed, and report the old and new `base_paths`. Regression tests: a second owner syncing the same `<api>/<consumer>` must fail without changing readers; adopting an unlabelled secret must fail.
 
 ## Progress
-Partly fixed on feat/consumers-sync: products and apps record an owner project, and sync refuses to change one owned by another project, so a colliding consumers file from another project no longer replaces the secret's readers. Still open: `Exists` doesn't check the secret's `managed-by` label, so a hand-made `apikey_*` secret is adopted (`TestSecurity_CLI02_UnlabelledSecretIsNotAdopted`).
+Fixed in two steps. On feat/consumers-sync: products and apps record an owner project, and sync refuses to change one owned by another project, so a colliding consumers file from another project no longer replaces the secret's readers. On release: secrets `sync` creates carry `managed-by` and `caddygee-owner` labels, and `sync` refuses an existing secret without them or with another owner.

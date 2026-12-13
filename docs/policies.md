@@ -646,6 +646,12 @@ The limit and interval can be static config values or resolved at request time f
 flow variables (e.g. set by `verify_api_key`). Exceeding the quota returns
 `429 Too Many Requests` with a JSON fault body matching Apigee's format.
 
+If the Firestore check fails or takes longer than 5 seconds, the request gets `503` with the error code
+`policies.ratelimit.QuotaUnavailable` instead of passing unchecked, so a Firestore outage takes
+quota-protected routes down. Near the limit, concurrent requests in one window may all get `429`, but
+never more than the limit pass. Counter documents are never deleted: set a Firestore TTL policy on
+`quotas.window_end` to remove expired windows.
+
 ```caddyfile
 # Static quota
 quota {

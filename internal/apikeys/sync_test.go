@@ -77,6 +77,8 @@ func (f *fakeStore) DeleteKey(_ context.Context, h string) error {
 type fakeSecret struct {
 	versions []string
 	readers  []string
+	managed  bool
+	owner    string
 }
 
 type fakeSecrets struct {
@@ -84,15 +86,18 @@ type fakeSecrets struct {
 	failAdd bool
 }
 
-func (f *fakeSecrets) Exists(_ context.Context, id string) (bool, error) {
-	_, ok := f.secrets[id]
-	return ok, nil
+func (f *fakeSecrets) Lookup(_ context.Context, id string) (*SecretInfo, error) {
+	s, ok := f.secrets[id]
+	if !ok {
+		return nil, nil
+	}
+	return &SecretInfo{Managed: s.managed, Owner: s.owner}, nil
 }
-func (f *fakeSecrets) Create(_ context.Context, id string) error {
+func (f *fakeSecrets) Create(_ context.Context, id, owner string) error {
 	if _, ok := f.secrets[id]; ok {
 		return fmt.Errorf("%s exists", id)
 	}
-	f.secrets[id] = &fakeSecret{}
+	f.secrets[id] = &fakeSecret{managed: true, owner: owner}
 	return nil
 }
 func (f *fakeSecrets) AddVersion(_ context.Context, id string, payload []byte) error {
@@ -255,7 +260,7 @@ func TestSyncPrune(t *testing.T) {
 		t.Fatalf("removed without --prune:\n%s", out)
 	}
 
-	e.sync(t, nil, Options{Prune: true})
+	e.sync(t, ordersAPI(), Options{Prune: true})
 	if _, ok := e.store.apps[bffApp]; ok {
 		t.Error("app not removed")
 	}
@@ -365,7 +370,7 @@ func TestSyncLeavesAnotherOwnersDocuments(t *testing.T) {
 	}
 
 	out.Reset()
-	if err := Sync(context.Background(), e.store, e.secrets, nil, Options{Owner: testOwner, Prune: true}, &out); err != nil {
+	if err := Sync(context.Background(), e.store, e.secrets, []API{cliAPI("billing", "/billing", "web", "user:a@example.com")}, Options{Owner: testOwner, Prune: true}, &out); err != nil {
 		t.Fatalf("prune: %v\n%s", err, out.String())
 	}
 	if _, ok := e.store.apps[AppID("orders", "web")]; !ok {

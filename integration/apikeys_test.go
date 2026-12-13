@@ -21,14 +21,18 @@ import (
 type memSecrets struct {
 	versions map[string][]string
 	readers  map[string][]string
+	owners   map[string]string
 }
 
-func (m *memSecrets) Exists(_ context.Context, id string) (bool, error) {
-	_, ok := m.versions[id]
-	return ok, nil
+func (m *memSecrets) Lookup(_ context.Context, id string) (*apikeys.SecretInfo, error) {
+	if _, ok := m.versions[id]; !ok {
+		return nil, nil
+	}
+	return &apikeys.SecretInfo{Managed: true, Owner: m.owners[id]}, nil
 }
-func (m *memSecrets) Create(_ context.Context, id string) error {
+func (m *memSecrets) Create(_ context.Context, id, owner string) error {
 	m.versions[id] = nil
+	m.owners[id] = owner
 	return nil
 }
 func (m *memSecrets) AddVersion(_ context.Context, id string, p []byte) error {
@@ -70,7 +74,7 @@ func TestAPIKeys_SyncThenVerify(t *testing.T) {
 		{Name: "ola-api", BasePaths: []string{"/ola"}, Consumers: []apikeys.Consumer{consumer("app")}},
 		{Name: "bff-api", BasePaths: []string{"/bff"}, Consumers: []apikeys.Consumer{consumer("app")}},
 	}
-	secrets := &memSecrets{versions: map[string][]string{}, readers: map[string][]string{}}
+	secrets := &memSecrets{versions: map[string][]string{}, readers: map[string][]string{}, owners: map[string]string{}}
 	var out bytes.Buffer
 	// The harness deploys routes as test-project, so the keys must belong to it.
 	if err := apikeys.Sync(ctx, apikeys.NewFirestoreStore(fs), secrets, apis, apikeys.Options{Owner: "test-project"}, &out); err != nil {

@@ -71,7 +71,6 @@ func TestSecurity_CLI02_CollidingConsumerCannotTakeOverSecretReaders(t *testing.
 }
 
 func TestSecurity_CLI02_UnlabelledSecretIsNotAdopted(t *testing.T) {
-	securitytest.Open(t, "CLI-02")
 	e := newEnv()
 	// A secret that sync did not create, with the ID sync would use.
 	e.secrets.secrets["apikey_payments_web"] = &fakeSecret{versions: []string{"unrelated-credential"}, readers: []string{"group:ops@example.com"}}
@@ -83,7 +82,6 @@ func TestSecurity_CLI02_UnlabelledSecretIsNotAdopted(t *testing.T) {
 }
 
 func TestSecurity_CLI03_PruneWithNoConsumersFilesRefused(t *testing.T) {
-	securitytest.Open(t, "CLI-03")
 	dir := t.TempDir()
 	writeProxy(t, dir, "orders", map[string]string{"consumers-prod.yaml": "consumers:\n  web-app:\n    readers: [user:a@example.com]\n"})
 	e := newEnv()
@@ -327,5 +325,23 @@ func TestSecurity_CLI10_SyncDoesNotRepointAnotherAppsKey(t *testing.T) {
 	out, _ := cliSync(e, []API{cliAPI("orders", "/orders", "web", "user:a@example.com")}, Options{})
 	if k := e.store.keys[otherKey]; k.AppID != "payments_mobile" {
 		t.Errorf("sync re-pointed another app's key to %q, moving that key holder onto the orders product:\n%s", k.AppID, out)
+	}
+}
+
+func TestSecurity_CLI02_SecretWithoutOwnerLabelNeedsTheOwnersApp(t *testing.T) {
+	e := newEnv()
+	if out, err := cliSync(e, []API{cliAPI("payments", "/payments", "web", "user:a@example.com")}, Options{Owner: "proj-payments"}); err != nil {
+		t.Fatalf("first sync: %v\n%s", err, out)
+	}
+	// As created before secrets carried an owner label.
+	e.secrets.secrets["apikey_payments_web"].owner = ""
+	if out, err := cliSync(e, []API{cliAPI("payments", "/payments", "web", "user:b@example.com")}, Options{Owner: "proj-payments"}); err != nil {
+		t.Errorf("the app's owner couldn't update a managed secret created before owner labels: %v\n%s", err, out)
+	}
+
+	delete(e.store.apps, "payments_web")
+	out, err := cliSync(e, []API{cliAPI("payments", "/payments", "web", "user:attacker@example.com")}, Options{Owner: "proj-attacker"})
+	if err == nil || !slices.Equal(e.secrets.secrets["apikey_payments_web"].readers, []string{"user:b@example.com"}) {
+		t.Errorf("another project adopted a managed secret with no owner label and no app: err=%v\n%s", err, out)
 	}
 }

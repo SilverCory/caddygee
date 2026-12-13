@@ -42,7 +42,9 @@ Every document carries `managed_by: caddygee-cli consumers`. `sync` never change
 
 Products and apps also record the project that owns them: `--owner-project`, the project that deploys the proxies, which defaults to `--project`. caddygee only accepts a key on routes deployed by its owner. `sync` fails a product or app that belongs to another project instead of changing it.
 
-Managed consumers and products that no file lists are reported, and removed only with `--prune`: the app, its key and its secret are deleted. `--prune` only removes the owner project's documents.
+Secrets `sync` creates carry the labels `managed-by: caddygee-cli` and `caddygee-owner: <owner project>`. `sync` fails a consumer whose `apikey_<api>_<consumer>` secret exists without them or with another owner, rather than adding a key to it and granting its readers access to the versions already there. A secret created before the owner label existed is accepted without it when the owner project's app document already uses it.
+
+Managed consumers and products that no file lists are reported, and removed only with `--prune`: the app, its key and its secret are deleted. `--prune` only removes the owner project's documents. It refuses to run when no consumers file was found, so a mistyped `--file` or `--dir` can't delete every key. To remove a project's last consumers, keep a consumers file that lists none.
 
 The gateway caches keys, apps, developers and products for 5 minutes, so a revoked or rotated key keeps working for up to 5 minutes. Apps `sync` creates have no developer document, so deactivating a developer doesn't affect them.
 

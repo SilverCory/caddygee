@@ -69,13 +69,23 @@ type Store interface {
 
 // Secrets manages the Secret Manager secret that holds each app's key.
 type Secrets interface {
-	Exists(ctx context.Context, id string) (bool, error)
-	Create(ctx context.Context, id string) error
+	// Lookup returns nil when the secret doesn't exist.
+	Lookup(ctx context.Context, id string) (*SecretInfo, error)
+	// Create labels the secret as created by Sync for owner.
+	Create(ctx context.Context, id, owner string) error
 	AddVersion(ctx context.Context, id string, payload []byte) error
 	// Readers returns the members of the secret's secretAccessor binding.
 	Readers(ctx context.Context, id string) ([]string, error)
 	SetReaders(ctx context.Context, id string, members []string) error
 	Delete(ctx context.Context, id string) error
+}
+
+// SecretInfo is what Sync needs to know about an existing secret.
+type SecretInfo struct {
+	// Managed is true when the secret carries the label Create sets.
+	Managed bool
+	// Owner is the project Create recorded.
+	Owner string
 }
 
 // Options controls Sync.
@@ -120,6 +130,11 @@ type syncer struct {
 func Sync(ctx context.Context, store Store, secrets Secrets, apis []API, opts Options, out io.Writer) error {
 	if opts.Owner == "" {
 		return fmt.Errorf("an owner project is required")
+	}
+	// A mistyped --file or --dir finds no consumers files; pruning would then
+	// permanently delete every key secret the owner has.
+	if opts.Prune && len(apis) == 0 {
+		return fmt.Errorf("no consumers files found; --prune would remove every app, key and secret of project %s", opts.Owner)
 	}
 	s := &syncer{store: store, secrets: secrets, opts: opts, out: out, newKey: NewKey}
 	return s.run(ctx, apis)
@@ -227,10 +242,21 @@ func (s *syncer) syncApp(ctx context.Context, api, id string, c Consumer) error 
 	if cur != nil && cur.Project != s.opts.Owner {
 		return fmt.Errorf("app %s belongs to project %q; rename the consumer", id, cur.Project)
 	}
-	exists, err := s.secrets.Exists(ctx, secretID)
+	info, err := s.secrets.Lookup(ctx, secretID)
 	if err != nil {
 		return fmt.Errorf("secret %s: %w", secretID, err)
 	}
+	// Adopting a secret Sync didn't create would hand its existing versions to
+	// the consumer's readers.
+	if info != nil && !info.Managed {
+		return fmt.Errorf("secret %s exists but wasn't created by %s; remove it or rename the consumer", secretID, ManagedBy)
+	}
+	// Secrets created before the owner label have none; this owner's app
+	// document, checked above, vouches for them.
+	if info != nil && info.Owner != s.opts.Owner && !(info.Owner == "" && cur != nil) {
+		return fmt.Errorf("secret %s belongs to project %q; rename the consumer", secretID, info.Owner)
+	}
+	exists := info != nil
 
 	status := "revoked"
 	if c.Enabled {
@@ -273,7 +299,7 @@ func (s *syncer) syncApp(ctx context.Context, api, id string, c Consumer) error 
 		return s.setReaders(ctx, secretID, c.Readers)
 	}
 	if !exists {
-		if err := s.secrets.Create(ctx, secretID); err != nil {
+		if err := s.secrets.Create(ctx, secretID, s.opts.Owner); err != nil {
 			return fmt.Errorf("secret %s: creating: %w", secretID, err)
 		}
 	}

@@ -9,7 +9,7 @@
 | Affects | master, fix/preflow-scope, #10, #11 |
 | Attacker | unauthenticated internet client (or any holder of one API key) |
 | CWE | CWE-636 Not Failing Securely ('Failing Open') |
-| Status | Open |
+| Status | Fixed on release (an atomic increment replaces the transaction, the check is detached from client cancellation, and a failed check returns 503) |
 
 ## Summary
 Every request runs a read-modify-write Firestore transaction on a single counter document. When the transaction errors, `ServeHTTP` logs and calls `next`. Concurrent requests for the same identifier contend on that one document, transactions abort, and those requests skip the quota. An attacker who sends requests in parallel bypasses the quota, which is the case the quota exists for.

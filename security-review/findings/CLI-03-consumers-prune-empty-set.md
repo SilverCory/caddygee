@@ -9,7 +9,7 @@
 | Affects | #11 |
 | Attacker | None needed (operator or pipeline mistake); anyone able to change the pipeline's `--file` / `--dir` value |
 | CWE | CWE-1188 Initialization of a Resource with an Insecure Default |
-| Status | Open |
+| Status | Fixed on release (`Sync` refuses `--prune` when no consumers files were found) |
 
 ## Summary
 `Load` silently skips any proxy folder without the named consumers file, so a typo such as `--file consumers-prod.yml` (for `.yaml`), a wrong `--dir`, or a checkout missing the files yields zero APIs and no error. `Sync` with `--prune` then removes every managed app, key, product and secret in the project. `deploy --prune` refuses exactly this case; `consumers sync` does not.

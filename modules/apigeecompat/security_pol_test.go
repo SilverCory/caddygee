@@ -486,8 +486,19 @@ context.setVariable("seen", String(tok));`}
 
 // --- POL-10 -----------------------------------------------------------------
 
+func TestSecurity_POL10_QuotaAllowsExactlyTheLimit(t *testing.T) {
+	q := &Quota{Allow: 3, Interval: 3600, Collection: "quotas", fsClient: polEmulator(t), logger: zap.NewNop()}
+	for i := 1; i <= 5; i++ {
+		next := &polNextRec{}
+		w := httptest.NewRecorder()
+		_ = q.ServeHTTP(w, polReq("GET", "/", polFS()), next)
+		if want := i <= 3; next.ran.Load() != want {
+			t.Errorf("request %d: passed=%v (status %d), want %v", i, next.ran.Load(), w.Code, want)
+		}
+	}
+}
+
 func TestSecurity_POL10_QuotaFailsClosedOnFirestoreError(t *testing.T) {
-	securitytest.Open(t, "POL-10")
 	q := &Quota{Allow: 100, Interval: 60, Collection: "quotas", fsClient: polDeadFirestore(t), logger: zap.NewNop()}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
@@ -500,7 +511,6 @@ func TestSecurity_POL10_QuotaFailsClosedOnFirestoreError(t *testing.T) {
 }
 
 func TestSecurity_POL10_QuotaHoldsUnderConcurrency(t *testing.T) {
-	securitytest.Open(t, "POL-10")
 	cl := polEmulator(t)
 	q := &Quota{Allow: 10, Interval: 3600, Collection: "quotas", IdentifierRef: "id", fsClient: cl, logger: zap.NewNop()}
 	var passed int64

@@ -124,18 +124,29 @@ func (m *SecretManager) name(id string) string {
 	return fmt.Sprintf("projects/%s/secrets/%s", m.project, id)
 }
 
-func (m *SecretManager) Exists(ctx context.Context, id string) (bool, error) {
-	_, err := m.svc.Projects.Secrets.Get(m.name(id)).Context(ctx).Do()
+// Secret labels Create sets. Label values allow only lowercase letters,
+// digits, - and _, so ManagedBy itself can't be one.
+const (
+	managedByLabel = "managed-by"
+	managedByValue = "caddygee-cli"
+	ownerLabel     = "caddygee-owner"
+)
+
+func (m *SecretManager) Lookup(ctx context.Context, id string) (*SecretInfo, error) {
+	s, err := m.svc.Projects.Secrets.Get(m.name(id)).Context(ctx).Do()
 	var gerr *googleapi.Error
 	if errors.As(err, &gerr) && gerr.Code == http.StatusNotFound {
-		return false, nil
+		return nil, nil
 	}
-	return err == nil, err
+	if err != nil {
+		return nil, err
+	}
+	return &SecretInfo{Managed: s.Labels[managedByLabel] == managedByValue, Owner: s.Labels[ownerLabel]}, nil
 }
 
-func (m *SecretManager) Create(ctx context.Context, id string) error {
+func (m *SecretManager) Create(ctx context.Context, id, owner string) error {
 	secret := &secretmanager.Secret{
-		Labels: map[string]string{"managed-by": "caddygee-cli"},
+		Labels: map[string]string{managedByLabel: managedByValue, ownerLabel: owner},
 		Replication: &secretmanager.Replication{UserManaged: &secretmanager.UserManaged{
 			Replicas: []*secretmanager.Replica{{Location: m.location}},
 		}},

@@ -9,7 +9,7 @@
 | Affects | release |
 | Attacker | Internet client |
 | CWE | CWE-863 Incorrect Authorization |
-| Status | Open |
+| Status | Fixed on release (RouteRules translate in order, first match wins; a matching NoRoute rule runs the ProxyEndpoint response steps and answers 200 without calling a backend) |
 
 ## Summary
 In Apigee, a RouteRule with a condition and no target (a "NoRoute" rule) means matching requests reach no backend. The transpiler skips such a rule, so a matching request falls through to the next RouteRule's target. A bundle that uses a conditional NoRoute rule to keep some requests away from the backend sends them there instead. Found while fixing TRN-07.

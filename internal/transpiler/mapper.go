@@ -232,6 +232,9 @@ func mapProxyEndpointRoutes(ep apigee.ProxyEndpoint, mc *mapCtx) ([]*Route, erro
 		return nil, err
 	}
 	for _, t := range targets {
+		if t.NoRoute {
+			continue
+		}
 		if err := validUpstreamURL(t.URL); err != nil {
 			return nil, fmt.Errorf("target URL: %w", err)
 		}
@@ -343,6 +346,17 @@ func (mc *mapCtx) targetHandlers(targets []conditionalTarget, proxyResp []Handle
 	}
 	var out []Handler
 	for _, t := range targets {
+		if t.NoRoute {
+			// Apigee runs the ProxyEndpoint response steps and answers 200
+			// without calling any backend.
+			chain := append(reverseHandlers(proxyResp), StaticResponseHandler{StatusCode: 200})
+			if strings.TrimSpace(t.Condition) == "" {
+				out = append(out, chain...)
+			} else {
+				out = append(out, ConditionalHandler{Condition: normaliseCondition(t.Condition), Inner: SubrouteHandler{Routes: []*Route{{Handlers: chain}}}})
+			}
+			continue
+		}
 		te := t.Endpoint
 		preResp := mc.steps(te.PreFlow.Response.Steps, "response")
 		postReq := mc.steps(te.PostFlow.Request.Steps, "request")
@@ -506,9 +520,12 @@ func hasTerminal(hs []Handler) bool {
 // it. An empty Condition means "always" (unconditional default).
 type conditionalTarget struct {
 	Condition string
-	URL       string
-	Audience  string
-	Endpoint  apigee.TargetEndpoint
+	// NoRoute is a RouteRule with no TargetEndpoint: a matching request
+	// reaches no backend.
+	NoRoute  bool
+	URL      string
+	Audience string
+	Endpoint apigee.TargetEndpoint
 }
 
 func mapFlow(flow apigee.Flow, mc *mapCtx, base string) (*Route, error) {
@@ -1013,11 +1030,12 @@ func resolveResourceURL(resourceURL, bundleDir string) (string, error) {
 
 // resolveTargetForEndpoint returns all RouteRule targets as conditionalTargets.
 // Each entry carries the raw Apigee condition, the TargetEndpoint and its
-// upstream URL/audience. RouteRules with no TargetEndpoint (e.g. NoRoute for
-// CORS) are skipped. A RouteRule naming a TargetEndpoint the bundle lacks, or
-// one with no URL, is an error: skipping it would send its requests to the
-// next rule's target. If there are no RouteRules, the first available
-// TargetEndpoint is returned as an unconditional target.
+// upstream URL/audience. Apigee stops at the first matching rule, so a
+// RouteRule with no TargetEndpoint (NoRoute) is kept, and rules after an
+// unconditional NoRoute are dropped. A RouteRule naming a TargetEndpoint the
+// bundle lacks, or one with no URL, is an error: skipping it would send its
+// requests to the next rule's target. If there are no RouteRules, the first
+// available TargetEndpoint is returned as an unconditional target.
 func resolveTargetForEndpoint(ep apigee.ProxyEndpoint, bundle *apigee.Bundle) ([]conditionalTarget, error) {
 	// Build name → TargetEndpoint lookup.
 	byName := make(map[string]apigee.TargetEndpoint, len(bundle.TargetEndpoints))
@@ -1047,7 +1065,10 @@ func resolveTargetForEndpoint(ep apigee.ProxyEndpoint, bundle *apigee.Bundle) ([
 	for _, rr := range ep.RouteRules {
 		name := strings.TrimSpace(rr.TargetEndpoint)
 		if name == "" {
-			// NoRoute rule (e.g. CORS preflight) — skip, no upstream.
+			targets = append(targets, conditionalTarget{Condition: rr.Condition, NoRoute: true})
+			if strings.TrimSpace(rr.Condition) == "" {
+				break
+			}
 			continue
 		}
 		te, ok := byName[name]
@@ -1058,6 +1079,10 @@ func resolveTargetForEndpoint(ep apigee.ProxyEndpoint, bundle *apigee.Bundle) ([
 			return nil, fmt.Errorf("target endpoint %q has no HTTPTargetConnection URL; the gateway can't route to it", name)
 		}
 		targets = append(targets, pickTarget(rr.Condition, te))
+	}
+	if len(targets) == 1 && targets[0].NoRoute && strings.TrimSpace(targets[0].Condition) == "" {
+		// An endpoint that never routes keeps the no-target handling.
+		return nil, nil
 	}
 	return targets, nil
 }
