@@ -44,6 +44,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -62,6 +63,9 @@ func main() {
 	bucket := os.Getenv("CONFIG_BUCKET")
 	audience := os.Getenv("CADDYGEE_AUDIENCE")
 	port := envOr("DEPLOY_PORT", "9090")
+	if n, err := strconv.Atoi(port); err != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+		log.Fatalf("DEPLOY_PORT %q is not a port number", port)
+	}
 	adminAddr := envOr("CADDY_ADMIN", defaultAdminAddr)
 	caddyfilePath := envOr("CADDYFILE_PATH", "/etc/caddy/Caddyfile")
 	listenAddr := envOr("LISTEN_ADDRESS", ":8080")
@@ -80,6 +84,7 @@ func main() {
 		adminAddr:         adminAddr,
 		caddyfilePath:     caddyfilePath,
 		listenAddr:        listenAddr,
+		deployAddr:        "127.0.0.1:" + port,
 		trustedProxies:    trustedProxies,
 		httpClient:        adminHTTPClient(adminAddr),
 		caddyBin:          caddyBinPath,
@@ -130,24 +135,21 @@ func main() {
 		os.Exit(runMigrate(ctx, os.Args[2:], os.Stdout))
 	}
 
-	// Initialise Firestore client when CONFIG_BUCKET is set (needed for API key
-	// management and debug blocklist). Falls back to env-var-only blocklist on error.
-	if bucket != "" {
-		if fsClient, err := firestore.NewClient(ctx, firestore.DetectProjectID); err != nil {
+	srv.firestoreProject, srv.firestoreDatabase = resolveFirestoreProject(ctx)
+
+	// The admin API and debug blocklist use the database the gateway reads,
+	// or keys they create would never be found.
+	if srv.firestoreProject != "" && (bucket != "" || len(srv.debugSigningKey) > 0) {
+		database := srv.firestoreDatabase
+		if database == "" {
+			database = firestore.DefaultDatabaseID
+		}
+		if fsClient, err := firestore.NewClientWithDatabase(ctx, srv.firestoreProject, database); err != nil {
 			log.Printf("WARNING: Firestore client unavailable — API key management disabled, debug blocklist will use DEBUG_BLOCKLIST only: %v", err)
 		} else {
 			srv.fsClient = fsClient
 		}
-	} else if len(srv.debugSigningKey) > 0 {
-		// No CONFIG_BUCKET but signing key is set — still try Firestore for blocklist.
-		if fsClient, err := firestore.NewClient(ctx, firestore.DetectProjectID); err != nil {
-			log.Printf("WARNING: Firestore client unavailable — debug blocklist will use DEBUG_BLOCKLIST env var only: %v", err)
-		} else {
-			srv.fsClient = fsClient
-		}
 	}
-
-	srv.firestoreProject, srv.firestoreDatabase = resolveFirestoreProject(ctx)
 
 	if bucket == "" {
 		log.Printf("WARNING: CONFIG_BUCKET not set — running in fallback mode (no GCS, /deploy disabled)")
@@ -208,6 +210,7 @@ type deployServer struct {
 	adminAddr         string
 	caddyfilePath     string
 	listenAddr        string
+	deployAddr        string // where Caddy forwards /deploy
 	trustedProxies    []string
 	firestoreProject  string // emitted as firestore_app; empty = verify_api_key fails closed
 	firestoreDatabase string
@@ -764,6 +767,7 @@ func (s *deployServer) mergeOptions() transpiler.Options {
 		ListenAddress:       s.listenAddr,
 		TrustedProxies:      s.trustedProxies,
 		AdminAddress:        s.adminAddr,
+		DeployAddress:       s.deployAddr,
 		LogLevel:            os.Getenv("CADDY_LOG_LEVEL"),
 		FirestoreProjectID:  s.firestoreProject,
 		FirestoreDatabaseID: s.firestoreDatabase,

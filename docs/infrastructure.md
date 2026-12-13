@@ -64,7 +64,7 @@ Caddy accepts a request that carries both `Content-Length` and `Transfer-Encodin
 | `CADDYGEE_AUDIENCE` | — | OIDC token audience for `/deploy` auth — must match the public service URL |
 | `LISTEN_ADDRESS` | `:8080` | Caddy bind address |
 | `TRUSTED_PROXIES` | GCP LB ranges | Space-separated CIDRs written into the global options block |
-| `FIRESTORE_PROJECT_ID` | Detected from metadata server | Adds a `firestore_app` block for this project to the global options, enabling Firestore for `verify_api_key`, `quota` and `kvm`. Without it `verify_api_key` returns 503. The service account needs `roles/datastore.user` |
+| `FIRESTORE_PROJECT_ID` | Detected from metadata server | Adds a `firestore_app` block for this project to the global options, enabling Firestore for `verify_api_key`, `quota` and `kvm`. The admin API and debug-token blocklist use the same project and database. Without it `verify_api_key` returns 503 and the admin API is disabled. The service account needs `roles/datastore.user` |
 | `FIRESTORE_DATABASE_ID` | `(default)` | Firestore database for `firestore_app` |
 | `CADDYGEE_ALLOWED_CALLERS` | Nobody | Comma-separated service account emails allowed to call `/deploy`. Required: unset or empty, `/deploy` rejects every caller with `401`, and the server logs a warning at startup |
 | `CADDYGEE_PATH_OWNERS` | First project to use a prefix or audience owns it | Path prefixes and ID token audiences assigned to projects, as `project=/prefix,project=https://service-url`. Only the assigned project can route an assigned prefix (or anything under it) or have the gateway mint tokens for an assigned audience. Set it for the prefixes and services that matter, so no other project can claim them first |

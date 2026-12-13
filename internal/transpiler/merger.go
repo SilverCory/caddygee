@@ -32,7 +32,7 @@ func MergeFragments(dir string, opts Options) (string, error) {
 	fmt.Fprintf(&b, "\n%s {\n", addr)
 
 	if opts.CloudRun {
-		b.WriteString(cloudRunServerDirectives)
+		b.WriteString(cloudRunServerDirectives(opts))
 	}
 
 	for _, f := range matches {

@@ -137,7 +137,7 @@ Caddy failed to provision the merged config. The full error in `jsonPayload.msg`
 
 **Symptom:** A `POST /deploy` returns an unexpected response from Caddy rather than a deploy-specific status.
 
-**Cause:** The Caddyfile running on the instance does not include `handle /deploy { reverse_proxy localhost:9090 }`. This directive is included automatically when using `caddygee merge --cloud-run` but would be absent in a manually constructed or outdated Caddyfile.
+**Cause:** The Caddyfile running on the instance does not include `handle /deploy { reverse_proxy 127.0.0.1:<DEPLOY_PORT> }`. This directive is included automatically when using `caddygee merge --cloud-run` but would be absent in a manually constructed or outdated Caddyfile.
 
 **Fix:** Regenerate the Caddyfile using `caddygee merge --cloud-run`, upload to GCS, then restart.
 

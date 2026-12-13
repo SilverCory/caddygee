@@ -48,3 +48,6 @@ A crashed deploy server turns into stale, unsynced routing that the platform can
 - Run caddygee-server and Caddy as separate uids. Write the Caddyfile to a directory owned by the server's uid that Caddy can read but not write.
 - Use a distroless or scratch runtime: replace `entrypoint.sh` with a tiny Go supervisor, and drop `caddygee-cli` from the image, or ship it in a separate image.
 - Regression check: a container test that kills caddygee-server and expects the container to exit, or the health check to fail.
+
+## Progress
+Partly fixed on release: Caddy's `/deploy` route now forwards to `127.0.0.1:<DEPLOY_PORT>`, so setting `DEPLOY_PORT` moves it instead of breaking it, and the server refuses a `DEPLOY_PORT` that isn't a port number. The rest of this finding is open.

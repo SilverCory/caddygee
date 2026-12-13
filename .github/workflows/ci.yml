@@ -165,6 +165,37 @@ jobs:
           FIRESTORE_EMULATOR_HOST: 127.0.0.1:8681
         run: go test -tags integration -race -count=1 -timeout 1200s ./integration/
 
+  # Builds the Docker image and drives it as a pipeline would: the image's CLI
+  # transpiles and deploys through the public /deploy route, the admin API
+  # issues keys, and requests go through the gateway. See
+  # docs/dev/integration-testing.md.
+  e2e:
+    name: Image end-to-end tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: start Firestore emulator
+        run: |
+          docker run -d --name firestore -p 8681:8681 \
+            gcr.io/google.com/cloudsdktool/google-cloud-cli@sha256:34b10d26e896ca92e48dca29a25aeece7ed6bc8b6a01da3b78978353e17af849 \
+            gcloud emulators firestore start --host-port=0.0.0.0:8681
+          for _ in $(seq 60); do curl -fs http://127.0.0.1:8681 >/dev/null && exit 0; sleep 2; done
+          docker logs firestore
+          exit 1
+
+      - name: image end-to-end tests
+        env:
+          FIRESTORE_EMULATOR_HOST: 127.0.0.1:8681
+        run: go test -tags integration,e2e -count=1 -timeout 1200s -run TestImageE2E ./integration/
+
   build:
     name: Build binaries
     runs-on: ubuntu-latest

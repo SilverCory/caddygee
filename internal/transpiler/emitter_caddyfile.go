@@ -64,16 +64,22 @@ func ValidFirestoreDatabaseID(id string) bool { return validDatabaseID.MatchStri
 
 // reject_ambiguous_path is ordered before every other directive, so tenant
 // routes only ever see a path that routing, policies and upstreams agree on.
-const cloudRunServerDirectives = `
+func cloudRunServerDirectives(opts Options) string {
+	deploy := opts.DeployAddress
+	if deploy == "" {
+		deploy = "127.0.0.1:9090"
+	}
+	return `
 	access_log
 	reject_ambiguous_path
 	handle /health {
 		respond 200
 	}
 	handle /deploy {
-		reverse_proxy localhost:9090
+		reverse_proxy ` + deploy + `
 	}
 `
+}
 
 // EmitCaddyfile serialises a CaddyConfig to a human-readable Caddyfile.
 // opts controls whether to emit a fragment (no server block) or a full Caddyfile
@@ -124,7 +130,7 @@ func EmitCaddyfile(cfg *CaddyConfig, opts Options) (string, error) {
 		fmt.Fprintf(b, "\n%s {\n", addr)
 
 		if opts.CloudRun {
-			b.WriteString(cloudRunServerDirectives)
+			b.WriteString(cloudRunServerDirectives(opts))
 		}
 
 		e.routes(srv.Routes, "\t")

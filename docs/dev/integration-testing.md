@@ -17,6 +17,34 @@ docker run --rm caddygee-test:dev
 
 The `integration` build tag gates all test files in the `integration/` package. Unit tests (`go test ./...`) never run them.
 
+## Image End-to-End Tests
+
+`integration/image_e2e_test.go` tests the Docker image the release ships, not binaries built for the test. It builds the image from the `Dockerfile` and runs it with host networking, so the container reaches the fake GCS, the Firestore emulator and the test upstream on 127.0.0.1. It needs Linux and Docker.
+
+```bash
+docker run -d --name firestore -p 8681:8681 gcr.io/google.com/cloudsdktool/google-cloud-cli:emulators \
+  gcloud emulators firestore start --host-port=0.0.0.0:8681
+FIRESTORE_EMULATOR_HOST=127.0.0.1:8681 \
+  go test -tags integration,e2e -count=1 -timeout 1200s -run TestImageE2E ./integration/
+```
+
+Set `CADDYGEE_E2E_IMAGE` to test an existing image instead of building one. CI runs it in the `e2e` job, and the release workflow runs CI first.
+
+| Step | What it checks |
+|---|---|
+| Start | `entrypoint.sh` starts the server and Caddy on an empty bucket; `/health` answers and unrouted paths get 404 |
+| Transpile and deploy | The image's `caddygee-cli` transpiles two Apigee bundles and deploys them, as two projects, through Caddy's public `/deploy` route; an unchanged redeploy is skipped |
+| Admin API | Developers, products and apps are created on the deploy server, and the returned keys work |
+| Policies | `verify_api_key`, a Firestore-backed KVM, `assign_message`, `raise_fault`, a Firestore quota and a conditional NoRoute RouteRule, against a real upstream |
+| Isolation | One project's key is rejected on the other's proxy, and a deploy over another project's path gets 409 |
+| Path guard | Encoded slashes and empty segments get 400 |
+| Access log | Requests are logged and no API key appears in the container logs |
+| `check` and `migrate` | Both run in the container and report nothing to fix |
+| New instance | A replacement container rebuilds its config from the bucket and serves the same keys |
+| Prune | `deploy --prune` removes a fragment no longer in the directory |
+
+When it fails, the test prints the end of the container's logs.
+
 ## Test Harness
 
 All tests share a harness provided by `integration/harness_test.go`. The central entry point is `startGateway`:

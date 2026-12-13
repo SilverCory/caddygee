@@ -34,6 +34,9 @@ type Options struct {
 	// AdminAddress is the Caddy admin API address (e.g. "localhost:2019").
 	// Only used when CloudRun is true. When empty, defaults to "localhost:2019".
 	AdminAddress string
+	// DeployAddress is where Caddy forwards /deploy: the deploy server.
+	// Only used when CloudRun is true. When empty, defaults to "127.0.0.1:9090".
+	DeployAddress string
 	// MatcherPrefix is prepended to all named matcher identifiers to avoid
 	// collisions when multiple bundles are merged into a single Caddyfile.
 	// When empty, no prefix is added.
