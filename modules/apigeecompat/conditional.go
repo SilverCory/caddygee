@@ -1,7 +1,6 @@
 package apigeecompat
 
 import (
-	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -119,299 +118,20 @@ func parseConditionalCaddyfile(h httpcaddyfile.Helper) (caddyhttp.MiddlewareHand
 		//       spike_arrest 10ps
 		//   }
 		for h.NextBlock(0) {
-			innerDirective := h.Val()
-			innerArgs := h.RemainingArgs()
-			// Build a minimal JSON object for known inner handlers.
-			switch innerDirective {
+			if len(c.Inner) > 0 {
+				return nil, h.Errf("when: takes one handler; wrap several in a route block")
+			}
+			var err error
+			switch h.Val() {
 			case "route":
-				if len(innerArgs) > 0 {
-					return nil, h.Errf("when: an inner route takes no matcher")
-				}
-				inner, err := parseInnerRoute(h)
-				if err != nil {
-					return nil, err
-				}
-				c.Inner = inner
+				c.Inner, err = parseInnerRoute(h)
 			case "reverse_proxy":
-				if len(innerArgs) == 0 {
-					return nil, h.ArgErr()
-				}
-				host := stripScheme(innerArgs[0])
-				isHTTPS := strings.HasPrefix(innerArgs[0], "https://")
-				if isHTTPS && !strings.Contains(host, ":") {
-					host = host + ":443"
-				}
-				if isHTTPS {
-					c.Inner = json.RawMessage(fmt.Sprintf(
-						`{"handler":"reverse_proxy","upstreams":[{"dial":%s}],"transport":{"protocol":"http","tls":{}}}`,
-						jsonString(host),
-					))
-				} else {
-					c.Inner = json.RawMessage(fmt.Sprintf(
-						`{"handler":"reverse_proxy","upstreams":[{"dial":%s}]}`,
-						jsonString(host),
-					))
-				}
-			case "google_auth":
-				if len(innerArgs) == 0 {
-					return nil, h.ArgErr()
-				}
-				c.Inner = json.RawMessage(fmt.Sprintf(
-					`{"handler":"google_auth","audience":%s}`,
-					jsonString(innerArgs[0]),
-				))
-			case "verify_jwt", "verify_google_idtoken":
-				inner, err := parseInnerAuthHandler(h, innerDirective)
-				if err != nil {
-					return nil, err
-				}
-				c.Inner = inner
-			case "raise_fault":
-				var statusCode int
-				var body string
-				for h.NextBlock(1) {
-					switch h.Val() {
-					case "status_code":
-						if h.NextArg() {
-							fmt.Sscanf(h.Val(), "%d", &statusCode)
-						}
-					case "body":
-						if h.NextArg() {
-							body = h.Val()
-						}
-					}
-				}
-				obj := fmt.Sprintf(`{"handler":"raise_fault","status_code":%d`, statusCode)
-				if body != "" {
-					obj += fmt.Sprintf(`,"body":%s`, jsonString(body))
-				}
-				obj += `}`
-				c.Inner = json.RawMessage(obj)
-			case "spike_arrest":
-				var rate string
-				if len(innerArgs) > 0 {
-					rate = innerArgs[0]
-				}
-				for h.NextBlock(1) {
-					switch h.Val() {
-					case "rate":
-						if h.NextArg() {
-							rate = h.Val()
-						}
-					}
-				}
-				c.Inner = json.RawMessage(fmt.Sprintf(`{"handler":"spike_arrest","rate":%s}`, jsonString(rate)))
-			case "cors":
-				// Drain the block; CORS config is fully in JSON.
-				for h.NextBlock(1) {
-					_ = h.Val()
-					_ = h.RemainingArgs()
-				}
-				c.Inner = json.RawMessage(`{"handler":"cors"}`)
-			case "verify_api_key":
-				var apiKeyRef, policyName, basePath string
-				for h.NextBlock(1) {
-					switch h.Val() {
-					case "api_key_ref":
-						if h.NextArg() {
-							apiKeyRef = h.Val()
-						}
-					case "policy_name":
-						if h.NextArg() {
-							policyName = h.Val()
-						}
-					case "base_path":
-						if h.NextArg() {
-							basePath = h.Val()
-						}
-					}
-				}
-				obj := `{"handler":"verify_api_key"`
-				if apiKeyRef != "" {
-					obj += fmt.Sprintf(`,"api_key_ref":%s`, jsonString(apiKeyRef))
-				}
-				if policyName != "" {
-					obj += fmt.Sprintf(`,"policy_name":%s`, jsonString(policyName))
-				}
-				if basePath != "" {
-					obj += fmt.Sprintf(`,"base_path":%s`, jsonString(basePath))
-				}
-				obj += `}`
-				c.Inner = json.RawMessage(obj)
-			case "extract_vars":
-				var prefix string
-				headerPatterns := make(map[string]string)
-				var pathPatterns []string
-				for h.NextBlock(1) {
-					switch h.Val() {
-					case "prefix":
-						if h.NextArg() {
-							prefix = h.Val()
-						}
-					case "header_pattern":
-						args := h.RemainingArgs()
-						if len(args) >= 2 {
-							headerPatterns[args[0]] = args[1]
-						}
-					case "path_pattern":
-						if h.NextArg() {
-							pathPatterns = append(pathPatterns, h.Val())
-						}
-					default:
-						_ = h.RemainingArgs()
-					}
-				}
-				obj := `{"handler":"extract_vars","ignore_unresolved":true`
-				if prefix != "" {
-					obj += fmt.Sprintf(`,"prefix":%s`, jsonString(prefix))
-				}
-				if len(headerPatterns) > 0 {
-					hpBytes, _ := json.Marshal(headerPatterns)
-					obj += fmt.Sprintf(`,"header_patterns":%s`, string(hpBytes))
-				}
-				if len(pathPatterns) > 0 {
-					ppBytes, _ := json.Marshal(pathPatterns)
-					obj += fmt.Sprintf(`,"path_patterns":%s`, string(ppBytes))
-				}
-				obj += `}`
-				c.Inner = json.RawMessage(obj)
-			case "quota":
-				var allow, interval int
-				var identifierRef, policyName string
-				for h.NextBlock(1) {
-					switch h.Val() {
-					case "allow":
-						if h.NextArg() {
-							fmt.Sscanf(h.Val(), "%d", &allow)
-						}
-					case "interval":
-						if h.NextArg() {
-							fmt.Sscanf(h.Val(), "%d", &interval)
-						}
-					case "identifier_ref":
-						if h.NextArg() {
-							identifierRef = h.Val()
-						}
-					case "policy_name":
-						if h.NextArg() {
-							policyName = h.Val()
-						}
-					}
-				}
-				obj := fmt.Sprintf(`{"handler":"quota","allow":%d,"interval":%d`, allow, interval)
-				if identifierRef != "" {
-					obj += fmt.Sprintf(`,"identifier_ref":%s`, jsonString(identifierRef))
-				}
-				if policyName != "" {
-					obj += fmt.Sprintf(`,"policy_name":%s`, jsonString(policyName))
-				}
-				obj += `}`
-				c.Inner = json.RawMessage(obj)
-			case "kvm":
-				entries := make(map[string]string)
-				for h.NextBlock(1) {
-					switch h.Val() {
-					case "entry":
-						args := h.RemainingArgs()
-						if len(args) >= 2 {
-							entries[args[0]] = args[1]
-						}
-					}
-				}
-				entriesBytes, _ := json.Marshal(entries)
-				c.Inner = json.RawMessage(fmt.Sprintf(`{"handler":"kvm","entries":%s}`, string(entriesBytes)))
-			case "js_callout":
-				// Parse the nested source/timeout_ms block.
-				var source string
-				var timeoutMs int
-				for h.NextBlock(1) {
-					switch h.Val() {
-					case "source":
-						if h.NextArg() {
-							source = h.Val()
-						}
-					case "source_base64":
-						if h.NextArg() {
-							src, err := base64.StdEncoding.DecodeString(h.Val())
-							if err != nil {
-								return nil, h.Errf("invalid source_base64: %v", err)
-							}
-							source = string(src)
-						}
-					case "timeout_ms":
-						if h.NextArg() {
-							fmt.Sscanf(h.Val(), "%d", &timeoutMs)
-						}
-					}
-				}
-				obj := fmt.Sprintf(`{"handler":"js_callout","source":%s`, jsonString(source))
-				if timeoutMs > 0 {
-					obj += fmt.Sprintf(`,"timeout_ms":%d`, timeoutMs)
-				}
-				obj += `}`
-				c.Inner = json.RawMessage(obj)
-			case "assign_message":
-				setHeaders := make(map[string]string)
-				addHeaders := make(map[string]string)
-				var removeHeaders []string
-				var phase, setBody string
-				for h.NextBlock(1) {
-					switch h.Val() {
-					case "phase":
-						if h.NextArg() {
-							phase = h.Val()
-						}
-					case "set_header":
-						args := h.RemainingArgs()
-						if len(args) >= 2 {
-							setHeaders[args[0]] = args[1]
-						}
-					case "add_header":
-						args := h.RemainingArgs()
-						if len(args) >= 2 {
-							addHeaders[args[0]] = args[1]
-						}
-					case "remove_header":
-						if h.NextArg() {
-							removeHeaders = append(removeHeaders, h.Val())
-						}
-					case "set_body":
-						if h.NextArg() {
-							setBody = h.Val()
-						}
-					}
-				}
-				obj := `{"handler":"assign_message"`
-				if phase != "" {
-					obj += fmt.Sprintf(`,"phase":%s`, jsonString(phase))
-				}
-				if len(setHeaders) > 0 {
-					b, _ := json.Marshal(setHeaders)
-					obj += fmt.Sprintf(`,"set_headers":%s`, string(b))
-				}
-				if len(addHeaders) > 0 {
-					b, _ := json.Marshal(addHeaders)
-					obj += fmt.Sprintf(`,"add_headers":%s`, string(b))
-				}
-				if len(removeHeaders) > 0 {
-					b, _ := json.Marshal(removeHeaders)
-					obj += fmt.Sprintf(`,"remove_headers":%s`, string(b))
-				}
-				if setBody != "" {
-					obj += fmt.Sprintf(`,"set_body":%s`, jsonString(setBody))
-				}
-				obj += `}`
-				c.Inner = json.RawMessage(obj)
+				c.Inner, err = parseInnerReverseProxy(h)
 			default:
-				// For handlers with a sub-block, drain the block without capturing
-				// it — the inner handler key alone is sufficient for zero-config
-				// handlers (e.g. assign_message, raise_fault, etc.)
-				// that carry all their config at provision time.
-				for h.NextBlock(1) {
-					_ = h.Val()
-					_ = h.RemainingArgs()
-				}
-				c.Inner = json.RawMessage(fmt.Sprintf(`{"handler":%s}`, jsonString(innerDirective)))
+				c.Inner, err = parseInnerDirective(h)
+			}
+			if err != nil {
+				return nil, err
 			}
 		}
 	}
@@ -424,37 +144,87 @@ func parseConditionalCaddyfile(h httpcaddyfile.Helper) (caddyhttp.MiddlewareHand
 	return &c, nil
 }
 
-// parseInnerAuthHandler parses an auth policy inside a when block with the
-// module's own Caddyfile parser, so every check it configures is kept.
-func parseInnerAuthHandler(h httpcaddyfile.Helper, directive string) (json.RawMessage, error) {
-	sub := httpcaddyfile.Helper{Dispenser: h.NewFromNextSegment()}
-	var (
-		handler caddyhttp.MiddlewareHandler
-		err     error
-	)
-	switch directive {
-	case "verify_jwt":
-		handler, err = parseVerifyJWTCaddyfile(sub)
-	case "verify_google_idtoken":
-		handler, err = parseVerifyGoogleIDTokenCaddyfile(sub)
-	default:
-		return nil, fmt.Errorf("when: no parser for %s", directive)
+// parseInnerRoute parses the route block at the cursor into a subroute whose
+// handlers keep their written order.
+func parseInnerRoute(h httpcaddyfile.Helper) (json.RawMessage, error) {
+	seg := h.NextSegment()
+	if len(seg) < 2 || seg[1].Text != "{" {
+		return nil, h.Errf("when: an inner route takes no matcher and needs a block")
 	}
+	sr, err := parseRouteSegment(h, seg)
 	if err != nil {
 		return nil, err
 	}
-	return caddyconfig.JSONModuleObject(handler, "handler", directive, nil), nil
+	var warnings []caddyconfig.Warning
+	return caddyconfig.JSONModuleObject(sr, "handler", "subroute", &warnings), nil
 }
 
-// parseInnerRoute parses the route block at the cursor into a subroute whose
-// handlers keep their written order. The block is wrapped in a synthetic
-// segment so Caddy's own route directive parses it; ParseSegmentAsSubroute
-// alone would sort the handlers by directive order and reject ours.
-func parseInnerRoute(h httpcaddyfile.Helper) (json.RawMessage, error) {
-	seg := h.NextSegment()
-	if len(seg) < 2 {
-		return nil, h.Errf("when: inner route needs a block")
+// innerParsers are this package's directives, parsed inside a when block by
+// their own parsers so every setting they take is kept.
+var innerParsers = map[string]func(httpcaddyfile.Helper) (caddyhttp.MiddlewareHandler, error){
+	"access_log":            parseAccessLogCaddyfile,
+	"assign_message":        parseAssignMessageCaddyfile,
+	"cors":                  parseCORSCaddyfile,
+	"extract_vars":          parseExtractVariablesCaddyfile,
+	"flow_state":            parseFlowStateCaddyfile,
+	"google_auth":           parseGoogleAuthCaddyfile,
+	"js_callout":            parseJavaScriptCalloutCaddyfile,
+	"kvm":                   parseKVMCaddyfile,
+	"quota":                 parseQuotaCaddyfile,
+	"raise_fault":           parseRaiseFaultCaddyfile,
+	"reject_ambiguous_path": parseRejectAmbiguousPathCaddyfile,
+	"service_callout":       parseServiceCalloutCaddyfile,
+	"spike_arrest":          parseSpikeArrestCaddyfile,
+	"verify_api_key":        parseVerifyAPIKeyCaddyfile,
+	"verify_google_idtoken": parseVerifyGoogleIDTokenCaddyfile,
+	"verify_jwt":            parseVerifyJWTCaddyfile,
+}
+
+// parseInnerDirective parses the directive at the cursor with its own parser.
+// Caddy's built-in directives, whose parsers aren't exported, are parsed as
+// the only handler of a route, which is then unwrapped.
+func parseInnerDirective(h httpcaddyfile.Helper) (json.RawMessage, error) {
+	directive := h.Val()
+	if parse, ok := innerParsers[directive]; ok {
+		handler, err := parse(httpcaddyfile.Helper{Dispenser: h.NewFromNextSegment()})
+		if err != nil {
+			return nil, err
+		}
+		mod, ok := handler.(caddy.Module)
+		if !ok {
+			return nil, h.Errf("when: %s is not a module", directive)
+		}
+		return caddyconfig.JSONModuleObject(handler, "handler", mod.CaddyModule().ID.Name(), nil), nil
 	}
+	seg := h.NextSegment()
+	first, last := seg[0], seg[len(seg)-1]
+	route := caddyfile.Token{File: first.File, Line: first.Line - 1, Text: "route"}
+	brace := route
+	brace.Text = "{"
+	end := caddyfile.Token{File: last.File, Line: last.Line + 1, Text: "}"}
+	wrapped := append([]caddyfile.Token{route, brace}, seg...)
+	wrapped = append(wrapped, end)
+	sr, err := parseRouteSegment(h, wrapped)
+	if err != nil {
+		return nil, err
+	}
+	// The route directive yields a subroute holding our one handler.
+	if len(sr.Routes) == 1 && len(sr.Routes[0].HandlersRaw) == 1 {
+		var outer struct {
+			Routes caddyhttp.RouteList `json:"routes"`
+		}
+		if err := json.Unmarshal(sr.Routes[0].HandlersRaw[0], &outer); err == nil &&
+			len(outer.Routes) == 1 && len(outer.Routes[0].MatcherSetsRaw) == 0 && len(outer.Routes[0].HandlersRaw) == 1 {
+			return outer.Routes[0].HandlersRaw[0], nil
+		}
+	}
+	return nil, h.Errf("when: %s must be a single handler; wrap several in a route block", directive)
+}
+
+// parseRouteSegment parses route tokens with Caddy's own route directive,
+// wrapped in a synthetic segment. ParseSegmentAsSubroute alone would sort the
+// handlers by directive order, which our directives don't have.
+func parseRouteSegment(h httpcaddyfile.Helper, seg []caddyfile.Token) (*caddyhttp.Subroute, error) {
 	first, last := seg[0], seg[len(seg)-1]
 	open := caddyfile.Token{File: first.File, Line: first.Line - 1, Text: "when_route"}
 	brace := open
@@ -462,12 +232,36 @@ func parseInnerRoute(h httpcaddyfile.Helper) (json.RawMessage, error) {
 	end := caddyfile.Token{File: last.File, Line: last.Line + 1, Text: "}"}
 	tokens := append([]caddyfile.Token{open, brace}, seg...)
 	tokens = append(tokens, end)
-	sr, err := httpcaddyfile.ParseSegmentAsSubroute(h.WithDispenser(caddyfile.NewDispenser(tokens)))
+	mh, err := httpcaddyfile.ParseSegmentAsSubroute(h.WithDispenser(caddyfile.NewDispenser(tokens)))
 	if err != nil {
 		return nil, err
 	}
-	var warnings []caddyconfig.Warning
-	return caddyconfig.JSONModuleObject(sr, "handler", "subroute", &warnings), nil
+	sr, ok := mh.(*caddyhttp.Subroute)
+	if !ok {
+		return nil, h.Errf("when: parsing a route gave %T", mh)
+	}
+	return sr, nil
+}
+
+// parseInnerReverseProxy writes reverse_proxy as the fragment upstream checks
+// expect: one upstream, with TLS when the URL is https.
+func parseInnerReverseProxy(h httpcaddyfile.Helper) (json.RawMessage, error) {
+	args := h.RemainingArgs()
+	if len(args) != 1 || h.NextBlock(1) {
+		return nil, h.Errf("when: reverse_proxy takes one upstream URL and no block")
+	}
+	host := stripScheme(args[0])
+	isHTTPS := strings.HasPrefix(args[0], "https://")
+	if isHTTPS && !strings.Contains(host, ":") {
+		host = host + ":443"
+	}
+	if isHTTPS {
+		return json.RawMessage(fmt.Sprintf(
+			`{"handler":"reverse_proxy","upstreams":[{"dial":%s}],"transport":{"protocol":"http","tls":{}}}`,
+			jsonString(host),
+		)), nil
+	}
+	return json.RawMessage(fmt.Sprintf(`{"handler":"reverse_proxy","upstreams":[{"dial":%s}]}`, jsonString(host))), nil
 }
 
 // jsonString returns s as a JSON string literal.

@@ -154,7 +154,9 @@ The transpiler emits this as the first handler of every proxy endpoint route, wi
 Evaluates an Apigee condition expression at request time. Invokes the inner handler
 only when the condition is true; otherwise falls through to the next handler.
 
-The block holds one handler directive, or one `route { ... }` block whose handlers run in written order. The transpiler uses a `route` block for a TargetEndpoint flow or a conditional RouteRule with steps, so the condition is evaluated once for the whole group.
+The block holds one handler directive, or one `route { ... }` block whose handlers run in written order. More than one fails to parse. The transpiler uses a `route` block for a TargetEndpoint flow or a conditional RouteRule with steps, so the condition is evaluated once for the whole group.
+
+The inner handler is parsed by its own directive's parser, so it takes exactly the settings it takes outside `when`. Up to 0.9.0, a `cors`, `service_callout` or `kvm` inside `when` lost all its settings, and a `verify_api_key` or `quota` lost some. A `cors` with no origins allows every origin, so redeploy fragments that have steps like these.
 
 The condition is parsed once when the config loads. A condition the evaluator can't fully parse makes the config fail to load, so a deploy containing it is rejected. That covers unknown operators, unbalanced parentheses, leftover tokens, unterminated strings, invalid regular expressions and unsupported `request.*` variables. Treating it as false instead would silently skip the step it guards, such as a key check.
 
