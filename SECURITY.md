@@ -13,3 +13,13 @@ Only the latest release gets security fixes.
 ## Standards
 
 [docs/security-standards.md](docs/security-standards.md) lists the rules changes must follow, and how the security tests work.
+
+## How findings are handled
+
+Unfixed findings aren't described in this repository. Each one goes through these steps:
+
+1. It's filed as a draft security advisory, with a test that reproduces it.
+2. The fix is developed privately.
+3. The fix PR adds the test to the tree, publishes the finding in [security-review/findings/](security-review/findings/), and adds any new rule to [docs/security-standards.md](docs/security-standards.md).
+
+The published findings are the fixed ones. A CI check fails if any file names a finding that isn't published.

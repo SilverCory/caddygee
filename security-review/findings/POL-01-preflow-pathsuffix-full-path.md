@@ -34,7 +34,7 @@ The mismatch also runs the other way: inside flows, after the strip, `request.pa
 Separately, `r.URL.Path` is neither cleaned nor slash-merged, while Caddy's `path` matchers do clean it. `//admin/users` and `/./admin/users` do not match `MatchesPath "/admin/**"` in `when` even when stripping is correct, and the backend usually normalises them back to `/admin/users`.
 
 ## Reproduction
-Bundle in `scratchpad/review-POL/bundle/b/apiproxy` (PreFlow step `Block-Admin` RaiseFault 403 with condition `proxy.pathsuffix MatchesPath "/admin/**"`, base path `/orders/v1`). Transpiled with `caddygee-cli transpile --fragment`, wrapped in a server block, run with the custom Caddy:
+Scratch bundle (PreFlow step `Block-Admin` RaiseFault 403 with condition `proxy.pathsuffix MatchesPath "/admin/**"`, base path `/orders/v1`). Transpiled with `caddygee-cli transpile --fragment`, wrapped in a server block, run with the custom Caddy:
 ```
 $ curl -i http://127.0.0.1:28681/orders/v1/admin/users
 HTTP/1.1 200 OK

@@ -23,7 +23,7 @@ docID := fmt.Sprintf("%s_%d", sanitizeDocID(id), window.Unix())
 - `collection` is accepted from the fragment, so a tenant can also point its counters at another tenant's quota collection or any other collection (`quota.go:302-306`).
 
 ## Reproduction
-Overlay test `TestPOC3_QuotaContention` against the emulator: proxy A (`allow 1000`, no identifier) served 5 requests; proxy B (`allow 5`, no identifier) then returned **429** on its first request. `sanitizeDocID("a.b") == sanitizeDocID("a/b") == sanitizeDocID("a_b") == "a_b"`.
+Scratch test against the Firestore emulator: proxy A (`allow 1000`, no identifier) served 5 requests; proxy B (`allow 5`, no identifier) then returned **429** on its first request. `sanitizeDocID("a.b") == sanitizeDocID("a/b") == sanitizeDocID("a_b") == "a_b"`.
 
 ## Impact
 Cross-tenant denial of service against any proxy with a global or shared-identifier quota: send traffic to any cheap endpoint on the gateway that has a quota with the same identifier and interval.

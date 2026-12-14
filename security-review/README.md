@@ -8,44 +8,47 @@ A full review of caddygee covering:
 - supply chain and CI
 - how they work together as a shared gateway for several tenants
 
+Open findings are tracked privately as GitHub security advisories, so they aren't listed here. A finding is published in [findings/](findings/) when its fix lands. To report a new one, see [SECURITY.md](../SECURITY.md).
+
 There have been two rounds:
 
-| Round | Reviewed | Brief | Findings |
-|---|---|---|---|
-| 1 | master and PRs #10 and #11 | [BRIEF.md](BRIEF.md) records the scope, threat model and method | KNOWN-01 to 02, and each area's IDs up to AUTH-12, CLI-10, POL-20, SRV-10, SUP-09, SYS-07, TRN-15 and XC-01 |
-| 2 | `release`, with the round 1 fixes | [BRIEF-2.md](BRIEF-2.md) adds re-checking every round 1 fix | AUTH-13 to 18, CLI-11 to 19, POL-21 to 29, SRV-11 to 22, SUP-10 to 14, SYS-08 to 13, TRN-16 to 26 |
+| Round | Reviewed | Brief |
+|---|---|---|
+| 1 | master and PRs #10 and #11 | [BRIEF.md](BRIEF.md) records the scope, threat model and method |
+| 2 | `release`, with the round 1 fixes | [BRIEF-2.md](BRIEF-2.md) adds re-checking every round 1 fix |
 
-Each issue has its own file in [findings/](findings/). `index.sh` rebuilds the counts and the table below from the finding files; run it after adding a finding or changing a status.
+Each fixed issue has its own file in [findings/](findings/). `index.sh` rebuilds the counts and the table below from the finding files; run it after adding a finding or changing a status.
 
 ## Round 2 summary
 
-Round 2 found that several round 1 fixes hold against the original attack but not against variations of it. Start with these:
+Round 2 found that several round 1 fixes hold against the original attack but not against variations of it. These published findings show the pattern:
 
 | Theme | Findings |
 |---|---|
-| The fragment policy checks text and values the tenant chose, so other forms of the same thing get through: upstreams written as `tcp/…`, proxy and resolver options, health checks, DNS that changes after the deploy, and CEL `ph()` reads of env and files | SRV-11, SRV-13, SRV-14, SYS-11 |
-| Path ownership doesn't match Caddy's routing: glob patterns, overwrites resetting an object's age, nested prefixes served in name order, and claims released by a policy rejection | SRV-12, SRV-15, SRV-21, SYS-09, TRN-18 |
-| The transpiler and the runtime `when` evaluator disagree, or the transpiler drops content, so security steps are skipped on some requests | TRN-16, TRN-17, TRN-19, TRN-21, TRN-22, TRN-23 |
-| Credentials still reach logs and tenant upstreams | POL-21, AUTH-13 |
-| Availability: a crash from one tenant's script, and startup and deploys that grow with DNS latency or bucket size | POL-22, SRV-16, SRV-17, SYS-12 |
+| The fragment policy checks text and values the tenant chose, so other forms of the same thing get through: upstreams written as `tcp/…`, proxy and resolver options, health checks, DNS that changes after the deploy, and CEL `ph()` reads of env and files | SRV-11, SRV-13, SRV-14 |
+| Path ownership doesn't match Caddy's routing: glob patterns, and overwrites resetting an object's age | SRV-12, SRV-15 |
+| The transpiler and the runtime `when` evaluator disagree, or the transpiler drops content, so security steps are skipped on some requests | TRN-16, TRN-19 |
+| Startup and deploys that grow with DNS latency | SRV-16 |
 
 | Severity | Count |
 |---|---|
 | Critical | 4 |
 | High | 21 |
-| Medium | 53 |
-| Low | 58 |
-| Informational | 9 |
+| Medium | 31 |
+| Low | 6 |
+| Informational | 0 |
 
 ## Where to start
 
-Most cross-tenant findings share one root cause, described in [SYS-04](findings/SYS-04-tenant-identity-stops-at-deploy.md). A tenant's identity is checked at `/deploy` and then used only as a GCS object name. Routes, Firestore data (keys, KVMs, quota counters), outbound identity tokens and logs are all shared across the gateway.
+Most fixed findings fall into three groups. Read one of each to see how the gateway defends against a hostile tenant:
 
-Fixing the findings one at a time won't close them. For example, allowlisting Caddy directives for SRV-01 still leaves `kvm collection`, `quota collection` and `service_callout audience` as ways to reach other tenants. The fix needs to:
+| Principle | What it means | Start with |
+|---|---|---|
+| Don't accept raw Caddyfile from tenants | The server checks every fragment against a policy, and the transpiler quotes every bundle value for the Caddyfile | SRV-01, TRN-01, SRV-04 |
+| Carry the tenant into every route and module | Base paths are owned by one tenant. Firestore paths, KVM names and token audiences are scoped to the tenant | SRV-02, AUTH-01, POL-02, POL-03, CLI-01 |
+| Fail closed | Unsupported policies, conditions that can't be translated, an empty allowlist and unmatched requests reject the request or fail the deploy | TRN-02, TRN-03, TRN-06, SRV-03, SYS-02 |
 
-1. **Stop accepting raw Caddyfile from tenants.** Accept the bundle, or a structured description of it, and generate the Caddyfile on the server, escaping every value (SRV-01, SRV-02, SRV-04, TRN-01).
-2. **Carry the tenant into every route and module.** Base paths must be owned by one tenant. Firestore paths, quota keys, KVM names and token audiences must be scoped to the tenant (SYS-04, AUTH-01, POL-02, POL-03, POL-11, CLI-01, CLI-02).
-3. **Fail closed.** Unsupported policies, conditions that can't be translated or evaluated, an empty allowlist, and unmatched requests must reject the request or fail the deploy (TRN-02, TRN-03, TRN-06, POL-06, SRV-03, SYS-02, TRN-08, POL-10).
+Fixing findings one at a time doesn't close a class. For example, allowlisting Caddy directives for SRV-01 still leaves the policy modules' own settings, such as `kvm collection` and `service_callout audience`, as ways to reach other tenants (POL-02, POL-03).
 
 ## Findings
 
@@ -81,40 +84,24 @@ Fixing the findings one at a time won't close them. For example, allowlisting Ca
 | [AUTH-05](findings/AUTH-05-google-idtoken-empty-allowlist-open.md) | Medium | `verify_google_idtoken` with no allowed_emails accepts any Google account on the internet | master, fix/preflow-scope, #10, #11 | Fixed on release (allowed_emails is required by the transpiler and at provision; exact or anchored *@domain matching, case-insensitive) |
 | [AUTH-11](findings/AUTH-11-gateway-audience-id-token-forwarded-upstream.md) | Medium | Callers' gateway-audience ID tokens are forwarded to tenant upstreams, which can replay them against /deploy and other proxies | master, fix/preflow-scope, #10, #11 | Fixed on release (verify_google_idtoken removes the Authorization header after verifying it unless forward_token is set) |
 | [AUTH-12](findings/AUTH-12-duplicate-authorization-headers-forwarded.md) | Medium | Only the first Authorization header is verified, but every Authorization header is forwarded upstream | master, fix/preflow-scope, #10, #11 | Fixed on release (verify_jwt, verify_google_idtoken and verify_api_key reject a request carrying more than one credential value with 401) |
-| [AUTH-13](findings/AUTH-13-gateway-audience-tokens-still-reach-tenants.md) | Medium | Callers' gateway-audience ID tokens still reach tenant code, because stripping them is up to the tenant (AUTH-11 bypass) | release | Open |
-| [AUTH-14](findings/AUTH-14-idtoken-domain-allowlist-ignores-hd-and-email-verified.md) | Medium | `*@domain` allowlist entries ignore `hd`, and `email_verified` is never checked (AUTH-05 incomplete) | release | Open |
 | [CLI-01](findings/CLI-01-consumers-prune-project-global.md) | Medium | `consumers sync --prune` deletes every other pipeline's apps, keys, secrets and products in the project | #11 | Fixed on release (prune only removes the owner project's documents) |
 | [CLI-02](findings/CLI-02-consumers-name-collision-takeover.md) | Medium | Consumers file with a colliding folder name takes over another owner's key secret readers and product | #11 | Fixed on release (sync refuses a key secret without its `managed-by` label or with another owner's `caddygee-owner` label) |
 | [CLI-03](findings/CLI-03-consumers-prune-empty-set.md) | Medium | `consumers sync --prune` with a mistyped `--file` or empty `--dir` deletes every managed key and secret | #11 | Fixed on release (`Sync` refuses `--prune` when no consumers files were found) |
 | [CLI-05](findings/CLI-05-consumers-root-base-path-product-covers-all.md) | Medium | A proxy at base path `/` gets a product whose keys are accepted by every proxy on the gateway | #10, #11 | Fixed on release (products match the proxy base path exactly; empty and / base paths match nothing; project_wide covers a product's own project; admin API, consumers sync and migrate refuse or report root base paths) |
-| [CLI-11](findings/CLI-11-consumers-owner-project-self-asserted.md) | Medium | `--owner-project` is self-asserted, so any sync caller mints keys that work on another project's routes | release | Open |
 | [POL-04](findings/POL-04-assign-message-double-expansion.md) | Medium | `assign_message` expands `{flowvar.X}` values a second time, letting clients read arbitrary flow variables | master, fix/preflow-scope, #10, #11 | Fixed on release (assign_message substitutes placeholders in one pass; substituted values are never re-expanded) |
 | [POL-05](findings/POL-05-non-string-flow-vars-invisible-to-conditions.md) | Medium | Boolean and numeric flow variables read as empty in conditions, so JWT-claim and JavaScript-flag guards fail open | master, fix/preflow-scope, #10, #11 | Fixed on release (FlowState.GetString formats booleans, numbers and JSON values as strings) |
 | [POL-06](findings/POL-06-condition-evaluator-silently-misparses.md) | Medium | The `when` evaluator silently ignores `||`, `&&`, unknown operators and trailing tokens, and differs from Apigee on case and variables | master, fix/preflow-scope, #10, #11 | Fixed on release (same parser as TRN-06: C-style and/or, symbolic and word operators, case-sensitive =, := for case-insensitive, quoted literals kept by the Caddyfile parser, request.queryparam/uri/querystring and client.ip resolved) |
-| [POL-08](findings/POL-08-js-callout-timeout-not-enforced.md) | Medium | `js_callout` timeout does not stop native operations, has no memory limit, and `timeout_ms` is uncapped | master, fix/preflow-scope, #10, #11 | Open |
-| [POL-09](findings/POL-09-js-callout-globals-persist-across-requests.md) | Medium | `js_callout` reuses JavaScript runtimes, so script globals leak one request's data into another | master, fix/preflow-scope, #10, #11 | Open |
 | [POL-10](findings/POL-10-quota-fails-open-under-contention.md) | Medium | Quota passes every request through when the Firestore transaction fails, and concurrent requests make it fail | master, fix/preflow-scope, #10, #11 | Fixed on release (an atomic increment replaces the transaction, the check is detached from client cancellation, and a failed check returns 503) |
 | [POL-11](findings/POL-11-quota-counters-shared-across-proxies.md) | Medium | Quota counters are keyed only by identifier, so proxies and tenants share and exhaust each other's quotas | master, fix/preflow-scope, #10, #11 | Fixed on security/fixes (counters keyed by a hash of project, policy and identifier; collection not settable) |
 | [POL-20](findings/POL-20-matchespath-polynomial-cpu.md) | Medium | `MatchesPath` with more than one `**` backtracks polynomially on long client paths | master, fix/preflow-scope, #10, #11 | Fixed on release (MatchesPath and Matches use a non-recursive greedy wildcard matcher, O(path x pattern)) |
-| [POL-21](findings/POL-21-error-log-records-client-credentials.md) | Medium | Caddy's error log still records every client credential, and the access log `error` field records resolved callout URLs | release | Open |
-| [POL-22](findings/POL-22-cyclic-js-value-crashes-gateway.md) | Medium | A JavaScript object with a cycle, stored as a flow variable, crashes the whole gateway process | release | Open |
-| [POL-23](findings/POL-23-path-guard-misses-parameters-and-double-encoding.md) | Medium | `reject_ambiguous_path` passes `..;` path parameters, double-encoded `%25xx` and overlong UTF-8 | release | Open |
-| [POL-27](findings/POL-27-quota-identifier-request-variables-global.md) | Medium | A quota identified by `client.ip` or a request header shares one counter between all clients | release | Open |
 | [SRV-04](findings/SRV-04-validation-errors-disclose-files-via-import.md) | Medium | Deploy validation errors echo Caddy's output, so `import` discloses server files and environment | master, fix/preflow-scope, #10, #11 | Fixed on security/fixes (fragment policy; admin API on a Unix socket) |
 | [SRV-05](findings/SRV-05-apikey-admin-api-any-google-identity.md) | Medium | API key and debug-token admin endpoints accept any Google identity and are not scoped to a tenant | master, fix/preflow-scope, #10, #11 | Fixed on security/fixes (admin allowlist failing closed; records scoped to the caller's project; deploy server on 127.0.0.1 and 9090 no longer exposed) |
 | [SRV-06](findings/SRV-06-conflicting-fragments-poison-bucket.md) | Medium | Fragments are only validated against one instance's view of the bucket, and cold start does not validate, so one bad fragment can block every deploy and crash new instances | master, fix/preflow-scope, #10, #11 | Fixed on release (deploys take a lock object in the bucket; cold start, sync, check and /deploy leave out stored fragments Caddy can't load; named matchers are scoped by the ownership handle blocks) |
 | [SRV-14](findings/SRV-14-google-auth-token-leaves-audience-host.md) | Medium | A google_auth ID token can be returned to the client or sent to another host | release | Fixed on release (google_auth only binds its audience; the guarded transport adds the token for the audience host over verified https; audiences normalised by host and the gateway's own reserved) |
-| [SRV-17](findings/SRV-17-deploy-path-resource-limits.md) | Medium | The deploy path has no concurrency limit, an unbounded policy cache, and caches transient failures as rejections | release | Open |
-| [SRV-21](findings/SRV-21-nested-prefixes-across-fragments-served-in-name-order.md) | Medium | A project's fragments with nested prefixes are served in object-name order, so the more specific one can be skipped | release | Open |
 | [SUP-03](findings/SUP-03-outdated-deps-and-toolchain.md) | Medium | Reachable vulnerabilities in the Go toolchain and indirect deps, and no vulnerability scanning in CI | master, fix/preflow-scope, #10, #11 | Fixed on release (toolchain go1.26.12, Caddy 2.11.9 and patched modules; govulncheck blocks CI, with go-jose v3 justified in .github/govulncheck-exceptions) |
 | [SUP-04](findings/SUP-04-release-workflow-supply-chain.md) | Medium | Release workflow gives write tokens to tag-pinned third-party actions and publishes unsigned mutable images | master (and every branch, which share the workflows) | Fixed on release (actions pinned by SHA with Dependabot; least-privilege permissions; provenance, SBOM and signed attestation; no latest tag) |
 | [SUP-09](findings/SUP-09-release-not-gated-on-tests.md) | Medium | Release publishes images without waiting for CI tests, and overlapping releases can move `latest` backwards | master (and every branch, which share the workflows) | Fixed on release (release runs the CI workflow first, and releases are serialised) |
 | [SYS-01](findings/SYS-01-api-keys-logged-in-access-log.md) | Medium | Access logs record every client's API key and debug token in plaintext | master, fix/preflow-scope, #10, #11 | Fixed on release (Caddy's access log replaced by a fixed slog-schema record with no headers or query string) |
-| [SYS-08](findings/SYS-08-error-log-records-request-credentials.md) | Medium | Caddy's error log still records every request header and the query string, so API keys and debug tokens are logged whenever a request ends in a 5xx | release | Duplicate of POL-21 (kept for its integration test) |
-| [SYS-09](findings/SYS-09-policy-rejected-fragment-releases-claims.md) | Medium | A stored fragment the fragment policy now rejects gives up its paths and ID token audiences, so another project can take them | release | Open |
-| [SYS-10](findings/SYS-10-legacy-developer-deactivation-ignored.md) | Medium | Deactivating a developer created before the release revokes nothing, because XC-01's check only counts developers with the app's project and migrate never sets one | release | Open |
-| [SYS-11](findings/SYS-11-id-token-audiences-first-come.md) | Medium | ID token audiences are first come, first served and compared as URL strings, so a tenant can have the gateway mint its identity for another tenant's backend or for the gateway itself | release | Open |
-| [SYS-13](findings/SYS-13-shared-browser-origin.md) | Medium | Every tenant is served from one browser origin, and tenant responses can set cookies for other tenants' paths and run script against their APIs | release | Open |
 | [TRN-05](findings/TRN-05-negated-conditions-mistranslated.md) | Medium | Negated path and method conditions are mistranslated: exclusions miss the base path, and positive and negated methods merge | master, fix/preflow-scope, #10, #11 | Fixed on release (negated paths carry the base path; positive and negated methods kept apart; JSON not-list appended) |
 | [TRN-07](findings/TRN-07-policies-outside-proxy-request-flows-dropped.md) | Medium | TargetEndpoint flows, PreFlow/PostFlow response steps are dropped, and PostFlow request steps skip requests a flow handled | fix/preflow-scope (PostFlow behaviour); master and all branches (dropped steps) | Fixed on release (TargetEndpoint flows and all response steps are mapped in Apigee order, PostFlow runs on flow-matched requests, and inexpressible steps fail the transpile) |
 | [TRN-08](findings/TRN-08-unmatched-requests-fall-through-to-other-proxies.md) | Medium | Requests a proxy doesn't route fall through to other tenants' routes, and a `/` base path becomes a gateway-wide catch-all | master, fix/preflow-scope, #10, #11 | Fixed on security/fixes (endpoint routes end in a 404; fragments wrapped per owner) |
@@ -122,80 +109,13 @@ Fixing the findings one at a time won't close them. For example, allowlisting Ca
 | [TRN-13](findings/TRN-13-base-path-wildcards-and-placeholders.md) | Medium | BasePath is emitted into Caddy `path` matchers unvalidated, so `*` and `{placeholders}` let one proxy match other tenants' paths | master, fix/preflow-scope, #10, #11 | Fixed on release (base paths limited to unreserved characters, so no wildcard or placeholder reaches a matcher) |
 | [TRN-14](findings/TRN-14-and-of-same-variable-widened-to-or.md) | Medium | AND of two conditions on the same variable is emitted as OR, widening the flow | master, fix/preflow-scope, #10, #11 | Fixed on release (AND of one variable kept as AND, in a CEL expression when the fields can't hold it) |
 | [TRN-15](findings/TRN-15-conditional-noroute-routerule-skipped.md) | Medium | A conditional NoRoute RouteRule is skipped, so its requests go to the next target | release | Fixed on release (RouteRules translate in order, first match wins; a matching NoRoute rule runs the ProxyEndpoint response steps and answers 200 without calling a backend) |
-| [TRN-17](findings/TRN-17-matchespath-double-star-differs-flow-vs-when.md) | Medium | MatchesPath `**` matches zero segments in `when` but not in flow matchers, so `/admin/**` flows skip `/admin` | release | Open |
-| [TRN-18](findings/TRN-18-nested-base-paths-routed-by-file-order.md) | Medium | ProxyEndpoints with nested base paths are routed in file-name order, so `/orders` can take `/orders/admin` traffic | release | Open |
-| [TRN-20](findings/TRN-20-quota-timeunit-week-month-as-seconds.md) | Medium | Quota `TimeUnit` week, month and second become a window of `Interval` seconds, and `countRef` is ignored | release | Open |
-| [TRN-21](findings/TRN-21-unmodelled-policy-content-dropped.md) | Medium | Policy elements and fault-rule steps the gateway doesn't model are dropped without an error | release | Open |
-| [TRN-22](findings/TRN-22-method-case-skips-method-flows.md) | Medium | Requests with a lower- or mixed-case method skip `request.verb` flows and steps and reach the upstream | release | Open |
-| [TRN-23](findings/TRN-23-endpoint-without-routerule-proxied.md) | Medium | A ProxyEndpoint with no RouteRule is proxied to the bundle's first TargetEndpoint | release | Open |
 | [XC-01](findings/XC-01-inactive-developer-keys-still-valid.md) | Medium | Deactivating a developer doesn't revoke its apps' keys | master, fix/preflow-scope, #10, #11 | Fixed on release (verify_api_key rejects keys whose developer document in the app's project is not active) |
-| [AUTH-06](findings/AUTH-06-jwks-fetch-lock-and-failure.md) | Low | JWKS refresh blocks every request under one lock, has no stale fallback, and doesn't check status or size | master, fix/preflow-scope, #10, #11 | Open |
-| [AUTH-07](findings/AUTH-07-jwt-exp-not-required.md) | Low | verify_jwt accepts tokens with no `exp`, or with a non-numeric `exp` or `nbf` | master, fix/preflow-scope, #10, #11 | Open |
-| [AUTH-08](findings/AUTH-08-bypass-idtoken-env-in-prod-binary.md) | Low | `CADDYGEE_BYPASS_IDTOKEN=1` switches off Google ID token verification in the production binary | master, fix/preflow-scope, #10, #11 | Open |
-| [AUTH-09](findings/AUTH-09-auth-directive-unknown-subdirectives-ignored.md) | Low | `verify_jwt`, `verify_google_idtoken` and `google_auth` silently ignore unknown subdirectives | master, fix/preflow-scope, #10, #11 | Open |
-| [AUTH-10](findings/AUTH-10-api-key-revocation-delay.md) | Low | Revoked keys, apps and product changes keep working for up to 5 minutes on each instance | master, fix/preflow-scope, #10, #11 | Open |
 | [AUTH-15](findings/AUTH-15-jwks-fetch-follows-redirects.md) | Low | The JWKS fetch follows redirects to any address, bypassing the deploy-time `jwks_uri` check | release | Fixed on release (the JWKS client refuses every redirect, and connects through the dial guard) |
-| [AUTH-16](findings/AUTH-16-unknown-key-cache-budget-per-policy.md) | Low | The unknown-API-key cache budget is per `verify_api_key` policy, so memory any client can fill grows with the number of policies | release | Open |
-| [AUTH-17](findings/AUTH-17-developer-ids-global-across-projects.md) | Low | Developer IDs are global, so a project can't register or deactivate a developer another project registered first (XC-01 gap) | release | Open |
-| [AUTH-18](findings/AUTH-18-product-quota-week-month-as-seconds.md) | Low | Product quotas per week or month are published to flow variables as a window of seconds | release | Open |
-| [CLI-04](findings/CLI-04-consumers-orphan-key-after-partial-rotation.md) | Low | A rotation that fails after storing the new key leaves an enabled key that later rotations never revoke | #11 | Open |
-| [CLI-06](findings/CLI-06-transpile-jsc-resource-path-traversal.md) | Low | `transpile` reads any file on the build host through `jsc://../` or a symlink and embeds it in the fragment | master, fix/preflow-scope, #10, #11 | Open |
-| [CLI-07](findings/CLI-07-consumers-readers-validation-broad.md) | Low | Readers validation accepts public and wildcard principal sets | #11 | Open |
-| [CLI-08](findings/CLI-08-consumers-docs-iam-overbroad.md) | Low | Recommended IAM for `consumers sync` is broader than needed and the condition may not cover create | #11 | Open |
-| [CLI-10](findings/CLI-10-consumers-trusts-secret-and-key-fields.md) | Low | `consumers sync` deletes and re-points whatever secret and key a managed app document names | #11 | Open |
-| [CLI-12](findings/CLI-12-consumers-reader-removal-keeps-key.md) | Low | Removing a reader leaves them a working key | release | Open |
-| [CLI-13](findings/CLI-13-consumers-foreign-bindings-kept.md) | Low | Sync adds keys to secrets whose other IAM bindings still grant access, and never reports them | release | Open |
-| [CLI-14](findings/CLI-14-consumers-projectless-product-claimed.md) | Low | Sync lets any owner claim a product with no project, and migrate then gives it that product's legacy apps | release | Open |
-| [CLI-15](findings/CLI-15-consumers-symlinked-folder-pruned.md) | Low | `consumers` skips a symlinked proxy folder silently, so `--prune` deletes its keys | release | Open |
-| [CLI-16](findings/CLI-16-deploy-prune-after-failed-deploy.md) | Low | `deploy --prune` removes stored fragments even when a deploy in the same run failed | release | Open |
-| [CLI-19](findings/CLI-19-consumers-apps-under-refused-product.md) | Low | Sync creates apps and secrets under a product it refused, taking those names from the product's owner | release | Open |
-| [POL-07](findings/POL-07-when-inner-config-dropped.md) | Low | The `when` Caddyfile parser drops inner handler settings, so a conditional CORS policy becomes `Access-Control-Allow-Origin: *` | master, fix/preflow-scope, #10, #11 | Open |
-| [POL-12](findings/POL-12-callout-url-substitution-unescaped.md) | Low | `service_callout` inserts flow variables into the URL unescaped, so client data can rewrite the callout path and query | master, fix/preflow-scope, #10, #11 | Open |
-| [POL-13](findings/POL-13-unbounded-buffers-and-maps.md) | Low | Callout responses, response-phase bodies and in-memory quota buckets have no size bounds | master, fix/preflow-scope, #10, #11 | Open |
-| [POL-14](findings/POL-14-spike-arrest-per-instance-and-reset-on-deploy.md) | Low | Spike arrest and in-memory quota are per instance and reset on every deploy by any tenant | master, fix/preflow-scope, #10, #11 | Open |
-| [POL-15](findings/POL-15-debug-tokens-never-expire.md) | Low | Debug tokens never expire, work on every tenant's proxies, are accepted in the query string, and revocation fails open | master, fix/preflow-scope, #10, #11 | Open |
-| [POL-16](findings/POL-16-cors-hardening.md) | Low | CORS omits `Vary: Origin`, defaults to `*`, and answers every OPTIONS request without reaching the backend | master, fix/preflow-scope, #10, #11 | Open |
-| [POL-18](findings/POL-18-callout-follows-redirects.md) | Low | `service_callout` follows redirects to any host, so a redirecting callout target reaches internal services | master, fix/preflow-scope, #10, #11 | Open |
-| [POL-19](findings/POL-19-debug-token-forwarded-upstream.md) | Low | Debug tokens are forwarded to tenant backends, which can reuse them on every proxy | master, fix/preflow-scope, #10, #11 | Open |
-| [POL-24](findings/POL-24-unicode-case-folding-breaks-pathsuffix.md) | Low | Unicode case folding routes a path to a proxy whose base path flow_state then can't remove | release | Open |
-| [POL-25](findings/POL-25-ordered-comparison-string-fallback.md) | Low | Ordered comparisons fall back to string order, so ` 5000` or `0x1388` pass a `> 100` guard | release | Open |
-| [POL-26](findings/POL-26-unset-builtin-variables-read-empty.md) | Low | Conditions on Apigee built-in variables the gateway never sets, such as `message.*`, evaluate as empty | release | Open |
-| [POL-28](findings/POL-28-client-ip-left-most-forwarded-for.md) | Low | `client.ip` is the left-most `X-Forwarded-For` value, which the client chooses | release | Open |
-| [POL-29](findings/POL-29-extract-vars-path-pattern-full-path.md) | Low | `extract_vars` path patterns match the full request path in PreFlow, not `proxy.pathsuffix` | release | Open |
-| [SRV-07](findings/SRV-07-id-token-checks-and-bypass-toggle.md) | Low | ID token checks are weaker than documented, and the auth bypass toggle has no production guard | master, fix/preflow-scope, #10, #11 | Open |
-| [SRV-08](findings/SRV-08-deploy-server-request-limits.md) | Low | Deploy server has no HTTP timeouts, truncates large fragments silently, and holds a global lock across slow work | master, fix/preflow-scope, #10, #11 | Open |
-| [SRV-18](findings/SRV-18-admin-api-global-ids-across-projects.md) | Low | Admin API developer and product IDs are global, so tenants can squat and probe each other's, and apps can use another project's developer | release | Open |
-| [SRV-19](findings/SRV-19-ownership-check-fails-open-on-read-error.md) | Low | The admin API's ownership check treats a Firestore read error as "no other owner" | release | Open |
-| [SRV-23](findings/SRV-23-debug-token-revoke-any-caller.md) | Low | Any admin caller can revoke any debug token, and the token ID isn't checked | release | Open |
 | [SUP-02](findings/SUP-02-go-jose-jwk-cpu-dos.md) | Low | go-jose v4.1.5 (GO-2026-6810) lets an unauthenticated JWT burn CPU in verify_jwt | master, fix/preflow-scope, #10, #11 | Fixed on release (go-jose v4.1.9) |
-| [SUP-05](findings/SUP-05-eol-unpinned-base-images.md) | Low | Runtime image is based on end-of-life Alpine 3.21, and no base image is pinned by digest | master, fix/preflow-scope, #10, #11 | Open |
-| [SUP-06](findings/SUP-06-container-runtime-hardening.md) | Low | Container runtime hardening gaps: no supervision of caddygee-server, shared uid, deploy port on all interfaces, extra tools | master, fix/preflow-scope, #10, #11 | Open |
-| [SUP-07](findings/SUP-07-cloudbuild-env-wipe-default-sa.md) | Low | cloudbuild.yaml deploy wipes the service's security env vars and runs as the default Cloud Build account | master, fix/preflow-scope, #10, #11 | Open |
-| [SUP-10](findings/SUP-10-govulncheck-exceptions-not-module-scoped.md) | Low | govulncheck exceptions for go-jose v3 also silence the same advisories in go-jose v4, so SUP-02 can come back with CI green | release | Open |
-| [SUP-11](findings/SUP-11-security-test-gates-pass-without-checking.md) | Low | Security-test CI gates pass without checking: a fixed Critical's regression test still skips, the fuzz matrix drifts, and the findings job ignores its own failure | release | Open |
-| [SUP-12](findings/SUP-12-release-build-inputs-float-outside-sup05.md) | Low | Release build inputs outside SUP-05's scope still float, and the published image is a fresh rebuild rather than the one CI tested | release | Open |
-| [SUP-13](findings/SUP-13-cloudbuild-ungated-release-path.md) | Low | cloudbuild.yaml is a second build-and-deploy path that skips every gate SUP-04 and SUP-09 added to the release workflow | release | Open |
-| [SUP-14](findings/SUP-14-floating-tags-and-loose-attestation-check.md) | Low | Released images keep floating `0` and `0.x` tags, and the documented attestation check accepts any workflow in the owner's account | release | Open |
+| [SUP-11](findings/SUP-11-security-test-gates-pass-without-checking.md) | Low | Security-test CI gates pass without checking: a fixed Critical's regression test still skips, the fuzz matrix drifts, and the findings job ignores its own failure | release | Fixed on release (the skip mechanism is removed, the fuzz matrix is compared with the tree, the fuzz step checks each target exists, and workflow steps that pipe `go test` use `pipefail`) |
 | [SYS-02](findings/SYS-02-unmatched-requests-return-200.md) | Low | Requests no route handles get `200 OK` with an empty body, so routing failures look like success | master, fix/preflow-scope, #10, #11 | Fixed on security/fixes (404 inside each fragment and for unowned paths) |
-| [SYS-03](findings/SYS-03-no-audit-trail-for-deploys-and-auth-failures.md) | Low | Deploys, config loads and auth failures leave no attributable audit trail | master, fix/preflow-scope, #10, #11 | Open |
-| [SYS-05](findings/SYS-05-cl-te-connection-kept-open.md) | Low | Requests with both Content-Length and Transfer-Encoding keep the connection open, so trailing bytes run as a second request | master, fix/preflow-scope, #10, #11 | Open |
-| [SYS-07](findings/SYS-07-debug-token-forwarded-to-upstreams.md) | Low | Debug tokens are forwarded to every tenant's upstream | master, fix/preflow-scope, #10, #11 | Duplicate of POL-19 (kept for its test) |
-| [SYS-12](findings/SYS-12-mergeloadable-outlives-deploy-lock.md) | Low | One stale fragment makes every deploy and sync validate the config once per stored fragment, under a deploy lock that expires after two minutes | release | Open |
-| [TRN-09](findings/TRN-09-when-parser-drops-cors-and-kvm-config.md) | Low | `when` re-parses inner policies with its own parser and drops CORS and KVM config, so a conditional CORS step allows any origin | master, fix/preflow-scope, #10, #11 | Open |
 | [TRN-10](findings/TRN-10-duplicate-policy-names-overwrite.md) | Low | Two policy files with the same `name` silently replace each other, so a Step can run a different policy than the one reviewed | master, fix/preflow-scope, #10, #11 | Fixed on release (duplicate policy names fail the parse) |
 | [TRN-11](findings/TRN-11-condition-parser-panics-on-unterminated-quote.md) | Low | An unterminated quote in a condition panics the transpiler | master, fix/preflow-scope, #10, #11 | Fixed on release (unterminated literals return an error; escapes in literals are unescaped) |
-| [TRN-24](findings/TRN-24-skip-policy-security-types-incomplete.md) | Low | `--skip-policy` lets Python `Script`, `Ldap`, `ExternalCallout`, `GraphQL` and other check policies be dropped | release | Open |
-| [TRN-25](findings/TRN-25-header-condition-semantics-differ.md) | Low | Header conditions read `.values.count` suffixes as header names, and flows and `when` disagree on repeated and empty headers | release | Open |
-| [TRN-26](findings/TRN-26-unrouted-flow-falls-into-later-flows.md) | Low | A flow whose RouteRules select no target falls through into later flows, which then run their steps and can route it | release | Open |
-| [CLI-09](findings/CLI-09-consumers-iam-policy-v1-conditions.md) | Informational | Secret IAM read-modify-write uses policy version 1, so conditional bindings are not handled as the code assumes | #11 | Open |
-| [CLI-17](findings/CLI-17-deploy-insecure-any-host.md) | Informational | `deploy --insecure` sends the ID token in clear text to any host, not just loopback | release | Open |
-| [CLI-18](findings/CLI-18-consumers-file-ambiguous-yaml.md) | Informational | Consumers files ignore later YAML documents, read `enabled: null` as enabled, and accept control characters in readers | release | Open |
-| [POL-17](findings/POL-17-js-lib-dir-arbitrary-path.md) | Informational | `js_callout lib_dir` loads JavaScript from any directory on the gateway, and library errors are ignored | master, fix/preflow-scope, #10, #11 | Open |
-| [SRV-09](findings/SRV-09-startup-and-process-supervision.md) | Informational | Startup reads a non-atomically written Caddyfile, and caddygee-server is not supervised after Caddy starts | master, fix/preflow-scope, #10, #11 | Open |
-| [SRV-20](findings/SRV-20-conflict-errors-disclose-other-projects-paths.md) | Informational | /deploy conflict errors name other projects' path claims | release | Open |
-| [SRV-22](findings/SRV-22-reserved-matcher-prefix-refuses-valid-base-paths.md) | Informational | Fragments for a base path starting with /caddygee-owner are refused | release | Open |
-| [SUP-08](findings/SUP-08-dev-credential-exposure.md) | Informational | Local dev targets copy the whole gcloud config and untracked credential files into containers | master, fix/preflow-scope, #10, #11 | Open |
-| [SYS-04](findings/SYS-04-tenant-identity-stops-at-deploy.md) | Informational | Tenant identity stops at `/deploy`; routing, Firestore data, outbound identity and logs are all gateway-global | master, fix/preflow-scope, #10, #11 | Open |
 
 ## Branch notes
 
@@ -203,12 +123,14 @@ Fixing the findings one at a time won't close them. For example, allowlisting Ca
 
 ## Tests
 
-Every finding that can be tested in Go has a `TestSecurity_<ID>_*` test, and most areas also have fuzz targets. Tests for open findings call `securitytest.Open` and skip, so CI stays green. Run them with `CADDYGEE_SECURITY_RUN_OPEN=1` to see what is still vulnerable, and remove the call in the change that fixes the finding. [docs/security-standards.md](../docs/security-standards.md) explains how to run them.
+Every finding that can be tested in Go has a `TestSecurity_<ID>_*` test, and most areas also have fuzz targets. The tests for a finding enter the tree in the PR that fixes it, so everything in the tree passes in CI.
 
-Every test is in the tree on the `release` branch, which merges the PreFlow fix, #10 and #11.
+A new finding follows this process:
+1. File it as a draft security advisory, with a test that reproduces it. The test fails against the current code.
+2. Develop the fix privately.
+3. The fix PR adds the test to the tree and publishes the finding file in [findings/](findings/).
+
+`TestFindingReferencesArePublished` in `internal/securitytest` fails when any file in the repository names a finding that has no file in `findings/`. That keeps unfixed findings out of code, comments and docs. [docs/security-standards.md](../docs/security-standards.md) explains how to run the tests.
 
 These can't be tested in Go, and need a deployed or manual check:
-- CLI-08 (IAM recommendations in the docs)
-- SRV-07's GCP service-agent namespace
-- SUP-07 and SUP-09's GitHub and GCP settings
-- the Cloud Run front end's handling of SYS-05 and `trusted_proxies`
+- SUP-09's GitHub settings, such as branch protection and environment approvals

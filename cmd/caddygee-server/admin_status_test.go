@@ -4,13 +4,8 @@ import (
 	"context"
 	"fmt"
 	"net/http"
-	"net/http/httptest"
-	"net/url"
-	"strings"
 	"testing"
 	"time"
-
-	"caddygee/internal/securitytest"
 )
 
 // The developer and app status endpoints decide who can cut off a consumer's
@@ -118,31 +113,4 @@ func adminDeveloperStatus(t *testing.T, s *deployServer, caller, path string) st
 	}
 	decodeJSON(t, rec.Body.Bytes(), &doc)
 	return doc.Status
-}
-
-func TestSecurity_SRV23_DebugTokenRevokedOnlyByItsOwner(t *testing.T) {
-	securitytest.Open(t, "SRV-23")
-	s := adminTestServer(t)
-	s.debugSigningKey = []byte("srv23-signing-key-0123456789abcdef")
-
-	issue := httptest.NewRecorder()
-	s.handleDebugToken(issue, bearerRequest(http.MethodPost, "/debug-token", mintIDToken(t, map[string]any{"email": adminA, "sub": "sub-a"}), nil))
-	if issue.Code != http.StatusOK {
-		t.Fatalf("project-a getting a debug token: %d %s", issue.Code, issue.Body)
-	}
-	token := strings.TrimSpace(issue.Body.String())
-	id, _, _ := strings.Cut(token, ".")
-
-	revoke := func(email, sub string) int {
-		req := bearerRequest(http.MethodPost, "/debug-token/revoke", mintIDToken(t, map[string]any{"email": email, "sub": sub}), strings.NewReader(url.Values{"id": {id}}.Encode()))
-		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		rec := httptest.NewRecorder()
-		s.handleRevokeDebugToken(rec, req)
-		return rec.Code
-	}
-	code := revoke(adminB, "sub-b")
-	_, err := s.fsClient.Collection("debug_blocklist").Doc(id).Get(context.Background())
-	if code < 400 || err == nil {
-		t.Errorf("project-b revoked project-a's debug token (status %d, blocklist entry written: %v)", code, err == nil)
-	}
 }

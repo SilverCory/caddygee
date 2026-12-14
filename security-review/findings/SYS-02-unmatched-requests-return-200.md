@@ -20,7 +20,7 @@ The merged site block has no terminal "not found" route. Caddy answers any reque
 Cold start fails closed only when the bucket can't be read (`writeFallbackCaddyfile` returns 503). An empty listing, for example a wrong but readable `CONFIG_BUCKET`, produces a config with no routes and `200` for everything.
 
 ## Reproduction
-Scratch integration test `review-SYS/itest/shadow_test.go`, one proxy at `/orders` with a single flow `GET /orders/list`:
+Scratch integration test, one proxy at `/orders` with a single flow `GET /orders/list`:
 
 ```
 GET /nothing-here      -> 200 ""

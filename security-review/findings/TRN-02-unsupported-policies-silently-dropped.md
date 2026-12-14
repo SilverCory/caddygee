@@ -21,7 +21,7 @@ A Step whose policy type has no module, or whose name doesn't resolve to a polic
 - Only the JSON emitter fails closed: it emits `"handler":"unknown"`, which Caddy refuses to load. The deploy path uses Caddyfile.
 
 ## Reproduction
-Bundle `scratchpad/review-TRN/unsup/` (base `/orders`) with PreFlow steps `OAuth-Verify` (OAuthV2 VerifyAccessToken), `Basic-Auth`, `IP-Allowlist` (AccessControl, `noRuleMatchAction="DENY"`), `JSON-Threat` (conditional), and `Typo-Policy-Name` (no such policy), plus one GET flow.
+Scratch bundle (base `/orders`) with PreFlow steps `OAuth-Verify` (OAuthV2 VerifyAccessToken), `Basic-Auth`, `IP-Allowlist` (AccessControl, `noRuleMatchAction="DENY"`), `JSON-Threat` (conditional), and `Typo-Policy-Name` (no such policy), plus one GET flow.
 ```text
 $ caddygee-cli transpile --input unsup/apiproxy --fragment -o unsup.caddyfile ; echo rc=$?
 rc=0

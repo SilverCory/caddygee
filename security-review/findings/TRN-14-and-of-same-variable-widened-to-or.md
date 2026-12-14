@@ -24,7 +24,7 @@
 The OR-of-paths branch (`collectOrPaths`, `matcher.go:291-292`) appends into the same list that AND already filled.
 
 ## Reproduction
-`internal/condition/security_trn_test.go`: `TestSecurity_TRN14_AndOfSameVariableNotWidenedToOr` evaluates the translated matcher with Caddy's own `MatchPath`/`MatchMethod`:
+`internal/condition/matcher_test.go`: `TestSecurity_TRN14_AndOfSameVariableNotWidenedToOr` evaluates the translated matcher with Caddy's own `MatchPath`/`MatchMethod`:
 ```text
 proxy.pathsuffix MatchesPath "/admin/**" and proxy.pathsuffix MatchesPath "/**/x": emitted matcher accepts GET /b/x
 request.verb = "GET" and request.verb = "POST": emitted matcher accepts GET /

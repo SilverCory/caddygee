@@ -37,7 +37,7 @@ Values emitted raw, with no escaping (`emitter_caddyfile.go`):
 Values that do go through `jsonStringLiteral` or `%q` (header values, bodies, `header` matcher values) are safe from line breaks, but none of them are protected from `{$VAR}`. Caddy replaces `{$VAR}` inside quoted tokens at adapt time, in the Caddy process, which holds `DEBUG_SIGNING_KEY` (`modules/apigeecompat/state.go:60`) and `CADDYGEE_STATIC_OUTBOUND_TOKEN`.
 
 ## Reproduction
-Scratch dir: `/tmp/claude-1000/-home-cory-Documents-Workspaces-caddygee/5aa3a0ca-ede2-4566-afa6-f929f74e098b/scratchpad/review-TRN/`. A victim bundle (`victim/`, base `/payments`, PreFlow VerifyAPIKey) and three attacker bundles (base `/orders`), each transpiled with `caddygee-cli transpile --fragment`, merged with `caddygee-cli merge --cloud-run`, then `caddy adapt`:
+Scratch bundles: a victim bundle (`victim/`, base `/payments`, PreFlow VerifyAPIKey) and three attacker bundles (base `/orders`), each transpiled with `caddygee-cli transpile --fragment`, merged with `caddygee-cli merge --cloud-run`, then `caddy adapt`:
 
 1. `inj1`: VerifyJWT `<PublicKey><Value>` containing
    ```text

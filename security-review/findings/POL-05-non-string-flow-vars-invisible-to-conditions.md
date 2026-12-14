@@ -26,7 +26,7 @@ return str
 - `quota.go:129-145` reads `LimitRef`/`IntervalRef` the same way, so a numeric limit set by JS falls back to `Allow` (or pass-through when `Allow` is 0).
 
 ## Reproduction
-Overlay tests `TestPOC_Conditions` and `TestPOC_JSBoolVar`:
+Scratch tests for conditions and a JavaScript boolean variable:
 ```
 fs jwt.VJ.decoded.claim.email_verified=false (bool)
   `jwt.VJ.decoded.claim.email_verified = false` => false

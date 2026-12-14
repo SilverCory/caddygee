@@ -42,7 +42,7 @@ Ways a product that covers everything gets created:
 - **#11 `consumers sync`**: `basePaths()` turns a bundle with an empty `<BasePath>` into `"/"`. PR #4 made bare base paths supported, so any tenant with such a proxy gets a product, and keys, valid on every proxy on the gateway. A tenant can also write directly to the shared database, because `sync` needs `roles/datastore.user` on that project.
 
 ## Reproduction
-Firestore emulator on port 8693. Caddy was built from the working tree with PR #10 applied (the base-path design doesn't change this result). The seed program is in `scratchpad/review-AUTH/merged/cmd/seed/main.go`. It writes:
+Firestore emulator on port 8693. Caddy was built from the working tree with PR #10 applied (the base-path design doesn't change this result). A scratch seed program writes:
 - product `payments`, `base_paths: ["/payments"]`, with key `payments-key`
 - product `rootprod`, `base_paths: ["/"]`, with key `root-key`
 - product `anyprod`, no `base_paths`, with key `any-key`

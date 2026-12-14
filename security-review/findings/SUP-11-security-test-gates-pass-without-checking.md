@@ -4,49 +4,43 @@
 |---|---|
 | Severity | Low |
 | Confidence | Confirmed (reproduced) |
-| Component | CI security-test framework (`TestOpenFindingsMatchReview`, `ci.yml` `security` and `fuzz` jobs) |
-| Location | `internal/securitytest/open_findings_test.go:13`, `internal/securitytest/open_findings_test.go:21-23`, `internal/securitytest/open_findings_test.go:71`, `integration/security_sys_test.go:447`, `integration/security_sys_test.go:470-472`, `.github/workflows/ci.yml:61-68`, `.github/workflows/ci.yml:93-125` |
+| Component | CI security-test framework (the test-skip mechanism for unfixed findings, `ci.yml` `security` and `fuzz` jobs) |
+| Location | `.github/workflows/ci.yml` (`security` job, `fuzz` matrix and step), `internal/securitytest/` |
 | Affects | release |
 | Attacker | n/a (regression-detection gap) |
 | CWE | CWE-1164 Irrelevant Code (security checks that don't execute) |
-| Status | Open |
+| Status | Fixed on release (the skip mechanism is removed, the fuzz matrix is compared with the tree, the fuzz step checks each target exists, and workflow steps that pipe `go test` use `pipefail`) |
 
 ## Summary
-`TestOpenFindingsMatchReview` is meant to stop a fixed finding's test from skipping. It finds `securitytest.Open` calls with a regex, so a call whose ID isn't a string literal is invisible to it. Because of that, the SRV-01 regression case in `TestSecurity_SYS04_HostileTenantIsolation` (site block breakout) still skips in CI, though SRV-01, a Critical, is fixed. It passes when run.
+Security tests for unfixed findings used to skip in CI. A check that a skip was removed when its finding was fixed found those skips with a regex, so a skip whose ID wasn't a string literal was invisible to it. The SRV-01 regression case in the hostile-tenant integration test (site block breakout) therefore kept skipping after SRV-01, a Critical, was fixed. It passed when run.
 
-The rest of the framework has similar gaps:
-- The check also accepts any `Duplicate…` status as open, and skips when the findings directory is missing.
-- The "Security findings" job pipes `go test` into `tee` without `pipefail`, so it passes when the check fails.
-- The fuzz matrix is a hand-kept list. A renamed target passes as a no-op, and three round-2 targets are already missing from it.
+The rest of the framework had similar gaps:
+- The check accepted any `Duplicate…` status as open, and skipped when the findings directory was missing.
+- The "Security findings" job piped `go test` into `tee` without `pipefail`, so it passed when the check failed.
+- The fuzz matrix was a hand-kept list. A renamed target passed as a no-op, and three targets were already missing from it.
 
 ## Details
-- **Non-literal IDs are invisible.** `open_findings_test.go:13`'s regex is `securitytest\.Open\(\s*\w+\s*,\s*"([A-Z]+-\d+)"\s*\)`. `TestSecurity_SYS04_HostileTenantIsolation` (`security_sys_test.go:470-472`) calls `securitytest.Open(t, a.open)`, and its table row `{name: "site block breakout", open: "SRV-01", …}` (line 447) keeps that case skipped. `TestSecurity_SYS04_MultiTenantClientAttacks` does the same at line 363 for SYS-05 and SYS-07, which are both still open today. The regex also misses a gofmt-formatted multi-line call, which ends in a trailing comma (`"SRV-01",\n)`), and calls made through an aliased import.
-- **`Duplicate` counts as open.** `open_findings_test.go:71` accepts any status starting with `Duplicate`. SUP-01's status is "Duplicate of SRV-01; fixed with it on security/fixes", so `securitytest.Open(t, "SUP-01")` would skip forever while the check passes.
-- **Missing directory skips.** `open_findings_test.go:21-23` calls `t.Skipf` when `security-review/findings` doesn't exist, so moving or pruning it turns the check off.
-- **Findings job ignores failure.** `ci.yml:63` runs `go test … | tee open.log` in a `run:` step with no `shell:`. GitHub runs that as `bash -e {0}`, without `-o pipefail`, so the step takes `tee`'s exit status, and the job summary lists the stale ID as "open". Only the `test` job, which also runs this test inside `./...`, blocks the merge.
-- **Fuzz matrix drift.** `ci.yml:96-113` hard-codes 17 targets, and `ci.yml:125` runs `go test <pkg> -run '^$' -fuzz '^<target>$'`. When nothing matches, Go prints `testing: warning: no fuzz tests to fuzz` and exits 0, so a renamed target becomes a passing no-op. Nothing compares the matrix with the tree. `FuzzSyncOwnerIsolation`, `FuzzConsumersFileReaders` (`internal/apikeys/security_cli2_test.go`) and `FuzzClientNeverFollowsRedirect` (`internal/deployclient/security_cli2_test.go`) are already missing from it.
+- **Non-literal IDs were invisible.** The regex matched only a skip call with a literal ID. A table-driven call, a gofmt-formatted multi-line call or an aliased import was missed.
+- **`Duplicate` counted as open.** Any status starting with `Duplicate` was accepted, so a skip for a finding fixed as a duplicate would last forever while the check passed.
+- **Missing directory skipped.** The check called `t.Skipf` when `security-review/findings` didn't exist, so moving or pruning it turned the check off.
+- **Findings job ignored failure.** The step ran `go test … | tee` in a `run:` step with no `shell:`. GitHub runs that as `bash -e {0}`, without `-o pipefail`, so the step took `tee`'s exit status. Only the `test` job, which also ran the check inside `./...`, blocked the merge.
+- **Fuzz matrix drift.** The matrix hard-coded the targets, and the step ran `go test <pkg> -run '^$' -fuzz '^<target>$'`. When nothing matches, Go prints `testing: warning: no fuzz tests to fuzz` and exits 0, so a renamed target became a passing no-op. Nothing compared the matrix with the tree.
 
 ## Reproduction
 ```bash
-go test -tags integration ./integration/ -run 'TestSecurity_SYS04_HostileTenantIsolation/site_block_breakout' -v
-#   security_sys_test.go:471: open security finding SRV-01 ... --- SKIP
-CADDYGEE_SECURITY_RUN_OPEN=1 go test -tags integration ./integration/ -run 'TestSecurity_SYS04_HostileTenantIsolation/site_block_breakout' -v
-#   gate0 policy rejected aaa-evil/x.caddyfile: fragment not allowed: line 4: unbalanced closing brace ... --- PASS
 go test ./internal/apikeys -run '^$' -fuzz '^FuzzDoesNotExist$' -fuzztime 5s; echo $?   # PASS, 0
 bash -e -c 'false | tee /dev/null'; echo $?                                             # 0
 ```
 
-In a scratch copy, I added `securitytest.Open(t, "SUP-02")` (SUP-02 is fixed) and ran the `open findings` step body under `bash -e`. Output: `--- FAIL: TestOpenFindingsMatchReview` … `step exit=0`. With `"SUP-01"` instead, the check passes. With the findings directory removed, it skips.
-
-These fail today: `TestSecurity_SUP11_OpenCallsNameFindingsLiterally`, `TestSecurity_SUP11_FuzzMatrixMatchesTargets`, `TestSecurity_SUP11_FindingsJobFailsOnTestFailure`, and the fuzz target `FuzzSUPOpenCallAlwaysDetected` with a multi-line seed (`internal/securitytest/security_sup2_test.go`).
+The first command shows a missing fuzz target passing. The second shows `tee` hiding a failing command in a pipe. In a scratch copy, a skip naming a finding that was already fixed was not reported by the check, and a skip naming a duplicate-status finding passed it. With the findings directory removed, the check skipped.
 
 ## Impact
-A fixed finding's test can keep skipping, or skip again, and a fuzz target can be dropped, while CI reports success. A regression would then ship in the next release. Today the SRV-01 site-block breakout is guarded only by `TestSecurity_SRV01_*` unit tests, not by its end-to-end case. No current finding is reopened.
+A fixed finding's test could keep skipping, or skip again, and a fuzz target could be dropped, while CI reported success. A regression would then ship in the next release. The SRV-01 site-block breakout was guarded only by unit tests, not by its end-to-end case. No finding was reopened.
 
 ## Recommendation
-- Make `securitytest.Open` enforce this at run time. It should read `security-review/findings/<id>-*.md` and call `t.Fatalf` unless the status is `Open`, or `Duplicate of X` where X is open. That covers variables, aliases and formatting without a regex. Fail, rather than skip, when the directory is missing. Remove `open: "SRV-01"` from `sysTenantAttacks`.
-- Add `shell: bash` to the `open findings` step (GitHub then adds `-o pipefail`).
-- Generate the fuzz matrix from `go test -list '^Fuzz' ./...`, or keep `TestSecurity_SUP11_FuzzMatrixMatchesTargets`. In the fuzz step, fail when the output contains `no fuzz tests to fuzz`.
+- Remove the skip mechanism. Keep tests for unfixed findings out of the tree until the fix lands.
+- Add `shell: bash` to workflow steps that pipe `go test` (GitHub then adds `-o pipefail`).
+- Keep `TestSecurity_SUP11_FuzzMatrixMatchesTargets`, and in the fuzz step check the target exists with `go test -list` before fuzzing it.
 
 ## Progress
-Partly fixed on `security/review-2`. The `security` job's step uses `shell: bash`, so a failing test fails it. The fuzz matrix lists every fuzz target, and each fuzz step checks its target exists with `go test -list` first. `TestSecurity_SUP11_FuzzMatrixMatchesTargets` and `TestSecurity_SUP11_FindingsJobFailsOnTestFailure` now always run, so a target added without a matrix entry fails CI. The stale `open: "SRV-01"` row in the SYS-04 matrix is removed on `release`. Still open: the open-call regex, `Duplicate…` statuses counted as open, and the check skipping when `findings/` is missing.
+Fixed on `release`. The skip mechanism and its check are removed. Unfixed findings are tracked as private security advisories, and the fix PR adds the finding's test and publishes its file in this directory. `TestFindingReferencesArePublished` (`internal/securitytest/findings_test.go`) fails when the repository names a finding that has no file here. `TestSecurity_SUP11_FuzzMatrixMatchesTargets` compares the fuzz matrix with the tree. Each fuzz step checks its target exists with `go test -list`. `TestSecurity_SUP11_FindingsJobFailsOnTestFailure` checks that workflow steps piping `go test` use `pipefail`. Both tests are in `internal/securitytest/workflows_test.go`.

@@ -47,7 +47,7 @@ Things a tenant can do with one fragment:
 | `metrics` | Publish Caddy's Prometheus metrics, covering every tenant's traffic |
 
 ## Reproduction
-Integration PoC (in a scratch copy of the repo, harness unchanged): `/tmp/claude-1000/-home-cory-Documents-Workspaces-caddygee/5aa3a0ca-ede2-4566-afa6-f929f74e098b/scratchpad/review-SRV/repo/integration/srv_poc_test.go`, run with `go test -tags integration ./integration/ -run TestSRVPoC -v`. The gateway was started with `DEBUG_SIGNING_KEY=super-secret-signing-key`, and project `tenant-evil` deployed:
+Integration PoC in a scratch copy of the repo, harness unchanged. The gateway was started with `DEBUG_SIGNING_KEY=super-secret-signing-key`, and project `tenant-evil` deployed:
 
 ```caddyfile
 route /pwn-admin/* {

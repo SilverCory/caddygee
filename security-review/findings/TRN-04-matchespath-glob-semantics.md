@@ -21,7 +21,7 @@
 - The `when` runtime matcher (`conditional.go:297-332`) implements Apigee's semantics. The same pattern therefore behaves differently as a flow condition and as a step condition.
 
 ## Reproduction
-Base `/orders`. `Deny` is a RaiseFault 401 standing in for auth. Run in the custom Caddy with `scratchpad/review-TRN/run.sh`.
+Base `/orders`. `Deny` is a RaiseFault 401 standing in for auth. Run in the custom Caddy.
 
 c14: flow `admin` on `proxy.pathsuffix MatchesPath "/admin/**"` with Deny, plus a PostFlow request step (AssignMessage), so a fallback route exists.
 ```text

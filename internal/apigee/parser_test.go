@@ -4,6 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strings"
 	"testing"
 
 	"caddygee/internal/apigee"
@@ -186,5 +187,88 @@ func TestParseBundle_UnknownPolicyType(t *testing.T) {
 	}
 	if pol.Type != "OAuthV2" {
 		t.Errorf("policy type: got %q, want %q", pol.Type, "OAuthV2")
+	}
+}
+
+func writeGoogleIDTokenBundle(t *testing.T, policyXML string) string {
+	t.Helper()
+	dir := t.TempDir()
+	mustWriteFile(t, filepath.Join(dir, "apiproxy", "policies", "VerifyCaller.xml"), policyXML)
+	return dir
+}
+
+func TestParseBundle_VerifyGoogleIDToken(t *testing.T) {
+	dir := writeGoogleIDTokenBundle(t, `<VerifyGoogleIDToken name="VerifyCaller">
+	<Audience> https://api.example.com </Audience>
+	<AllowedEmails>
+		<Email>a@example.com</Email>
+		<Email>b@example.com</Email>
+	</AllowedEmails>
+</VerifyGoogleIDToken>`)
+
+	bundle, err := apigee.ParseBundle(dir)
+	if err != nil {
+		t.Fatalf("ParseBundle: %v", err)
+	}
+	pol := bundle.Policies["VerifyCaller"]
+	if pol.Type != "VerifyGoogleIDToken" || pol.VerifyGoogleIDToken == nil {
+		t.Fatalf("policy not parsed: %+v", pol)
+	}
+	if got := pol.VerifyGoogleIDToken.Audience; got != "https://api.example.com" {
+		t.Errorf("audience: got %q", got)
+	}
+	got := pol.VerifyGoogleIDToken.AllowedEmails.Emails
+	if len(got) != 2 || got[0] != "a@example.com" || got[1] != "b@example.com" {
+		t.Errorf("emails: got %v", got)
+	}
+}
+
+func TestParseBundle_VerifyGoogleIDToken_NoAllowedEmails(t *testing.T) {
+	dir := writeGoogleIDTokenBundle(t, `<VerifyGoogleIDToken name="VerifyCaller">
+	<Audience>https://api.example.com</Audience>
+</VerifyGoogleIDToken>`)
+
+	bundle, err := apigee.ParseBundle(dir)
+	if err != nil {
+		t.Fatalf("ParseBundle: %v", err)
+	}
+	if got := bundle.Policies["VerifyCaller"].VerifyGoogleIDToken.AllowedEmails.Emails; len(got) != 0 {
+		t.Errorf("expected no emails, got %v", got)
+	}
+}
+
+func TestParseBundle_VerifyGoogleIDToken_MissingAudience(t *testing.T) {
+	for name, xml := range map[string]string{
+		"absent": `<VerifyGoogleIDToken name="VerifyCaller"><AllowedEmails><Email>a@example.com</Email></AllowedEmails></VerifyGoogleIDToken>`,
+		"blank":  `<VerifyGoogleIDToken name="VerifyCaller"><Audience>  </Audience></VerifyGoogleIDToken>`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := apigee.ParseBundle(writeGoogleIDTokenBundle(t, xml))
+			if err == nil || !strings.Contains(err.Error(), "Audience") {
+				t.Fatalf("expected Audience error, got %v", err)
+			}
+		})
+	}
+}
+
+func TestSecurity_TRN10_DuplicatePolicyNameRejected(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "apiproxy")
+	files := map[string]string{
+		"policies/Verify-Key.xml": `<VerifyAPIKey name="Verify-Key"><APIKey ref="request.header.x-api-key"/></VerifyAPIKey>`,
+		"policies/zz-tracing.xml": `<AssignMessage name="Verify-Key"><Set><Headers><Header name="X-Trace">1</Header></Headers></Set></AssignMessage>`,
+		"proxies/default.xml":     `<ProxyEndpoint name="default"><HTTPProxyConnection><BasePath>/orders</BasePath></HTTPProxyConnection><PreFlow><Request><Step><Name>Verify-Key</Name></Step></Request></PreFlow></ProxyEndpoint>`,
+	}
+	for p, body := range files {
+		full := filepath.Join(dir, p)
+		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := apigee.ParseBundle(dir)
+	if err == nil {
+		t.Errorf("ParseBundle accepted two policies named Verify-Key; Step Verify-Key now runs a %s", b.Policies["Verify-Key"].Type)
 	}
 }

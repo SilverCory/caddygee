@@ -387,3 +387,168 @@ func TestSyncRequiresOwner(t *testing.T) {
 		t.Error("Sync ran without an owner project")
 	}
 }
+
+func cliAPI(name, basePath, consumer string, readers ...string) API {
+	return API{Name: name, BasePaths: []string{basePath}, Consumers: []Consumer{{Name: consumer, Readers: readers, Rotation: 1, Enabled: true}}}
+}
+
+func cliSync(e *env, apis []API, opts Options) (string, error) {
+	if opts.Owner == "" {
+		opts.Owner = "proj-default"
+	}
+	var out bytes.Buffer
+	err := Sync(context.Background(), e.store, e.secrets, apis, opts, &out)
+	return out.String(), err
+}
+
+func TestSecurity_CLI01_PruneKeepsOtherPipelinesConsumers(t *testing.T) {
+	e := newEnv()
+	if out, err := cliSync(e, []API{cliAPI("payments", "/payments", "web", "serviceAccount:b@b.iam.gserviceaccount.com")}, Options{Prune: true, Owner: "proj-payments"}); err != nil {
+		t.Fatalf("tenant B sync: %v\n%s", err, out)
+	}
+	out, _ := cliSync(e, []API{cliAPI("orders", "/orders", "web", "serviceAccount:a@a.iam.gserviceaccount.com")}, Options{Prune: true, Owner: "proj-orders"})
+	if _, ok := e.store.apps["payments_web"]; !ok {
+		t.Errorf("another pipeline's --prune deleted app payments_web it never created:\n%s", out)
+	}
+	if _, ok := e.secrets.secrets["apikey_payments_web"]; !ok {
+		t.Errorf("another pipeline's --prune permanently deleted secret apikey_payments_web")
+	}
+	if _, ok := e.store.products["payments"]; !ok {
+		t.Errorf("another pipeline's --prune deleted product payments")
+	}
+}
+
+func TestSecurity_CLI02_CollidingConsumerCannotTakeOverSecretReaders(t *testing.T) {
+	e := newEnv()
+	owner := "serviceAccount:b@b.iam.gserviceaccount.com"
+	if out, err := cliSync(e, []API{cliAPI("payments", "/payments", "web", owner)}, Options{Owner: "proj-victim"}); err != nil {
+		t.Fatalf("owner sync: %v\n%s", err, out)
+	}
+	keyB := e.secrets.latest("apikey_payments_web")
+	out, _ := cliSync(e, []API{cliAPI("payments", "/a-payments", "web", "user:attacker@example.com")}, Options{Owner: "proj-attacker"})
+	s := e.secrets.secrets["apikey_payments_web"]
+	if e.secrets.latest("apikey_payments_web") == keyB && !slices.Equal(s.readers, []string{owner}) {
+		t.Errorf("a second consumers file with the same <api>/<consumer> replaced the readers of the owner's live key with %v:\n%s", s.readers, out)
+	}
+	if p := e.store.products["payments"]; !slices.Equal(p.BasePaths, []string{"/payments"}) {
+		t.Errorf("a second consumers file rewrote the owner's product base_paths to %v", p.BasePaths)
+	}
+}
+
+func TestSecurity_CLI02_UnlabelledSecretIsNotAdopted(t *testing.T) {
+	e := newEnv()
+	// A secret that sync did not create, with the ID sync would use.
+	e.secrets.secrets["apikey_payments_web"] = &fakeSecret{versions: []string{"unrelated-credential"}, readers: []string{"group:ops@example.com"}}
+	out, err := cliSync(e, []API{cliAPI("payments", "/payments", "web", "user:attacker@example.com")}, Options{Owner: "proj-attacker"})
+	s := e.secrets.secrets["apikey_payments_web"]
+	if err == nil || !slices.Equal(s.readers, []string{"group:ops@example.com"}) || len(s.versions) != 1 {
+		t.Errorf("sync adopted a secret it didn't create: err=%v readers=%v versions=%d (old versions now readable by the new readers)\n%s", err, s.readers, len(s.versions), out)
+	}
+}
+
+func TestSecurity_CLI03_PruneWithNoConsumersFilesRefused(t *testing.T) {
+	dir := t.TempDir()
+	writeProxy(t, dir, "orders", map[string]string{"consumers-prod.yaml": "consumers:\n  web-app:\n    readers: [user:a@example.com]\n"})
+	e := newEnv()
+	apis, err := Load(dir, "consumers-prod.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out, err := cliSync(e, apis, Options{Prune: true}); err != nil {
+		t.Fatalf("first sync: %v\n%s", err, out)
+	}
+	apis, loadErr := Load(dir, "consumers-prod.yml") // typo: no file matches
+	if loadErr != nil {
+		return // refusing at load time is an acceptable fix
+	}
+	out, err := cliSync(e, apis, Options{Prune: true})
+	if err == nil || len(e.store.apps) == 0 || len(e.secrets.secrets) == 0 {
+		t.Errorf("--prune with no consumers files found deleted everything (err=%v, apps left %d, secrets left %d):\n%s", err, len(e.store.apps), len(e.secrets.secrets), out)
+	}
+}
+
+func TestSecurity_CLI02_SecretWithoutOwnerLabelNeedsTheOwnersApp(t *testing.T) {
+	e := newEnv()
+	if out, err := cliSync(e, []API{cliAPI("payments", "/payments", "web", "user:a@example.com")}, Options{Owner: "proj-payments"}); err != nil {
+		t.Fatalf("first sync: %v\n%s", err, out)
+	}
+	// As created before secrets carried an owner label.
+	e.secrets.secrets["apikey_payments_web"].owner = ""
+	if out, err := cliSync(e, []API{cliAPI("payments", "/payments", "web", "user:b@example.com")}, Options{Owner: "proj-payments"}); err != nil {
+		t.Errorf("the app's owner couldn't update a managed secret created before owner labels: %v\n%s", err, out)
+	}
+
+	delete(e.store.apps, "payments_web")
+	out, err := cliSync(e, []API{cliAPI("payments", "/payments", "web", "user:attacker@example.com")}, Options{Owner: "proj-attacker"})
+	if err == nil || !slices.Equal(e.secrets.secrets["apikey_payments_web"].readers, []string{"user:b@example.com"}) {
+		t.Errorf("another project adopted a managed secret with no owner label and no app: err=%v\n%s", err, out)
+	}
+}
+
+func cli2Sync(e *env, apis []API, owner string, prune bool) (string, error) {
+	var out bytes.Buffer
+	err := Sync(context.Background(), e.store, e.secrets, apis, Options{Owner: owner, Prune: prune}, &out)
+	return out.String(), err
+}
+
+// FuzzSyncOwnerIsolation runs two owners' syncs in a fuzzed order over shared
+// fakes. Whatever the order, prune flags and colliding names, a sync for one
+// owner never changes or removes the other owner's products, apps, keys,
+// secret readers or secret versions.
+func FuzzSyncOwnerIsolation(f *testing.F) {
+	f.Add("orders", "web", "orders", "web", uint8(0b1011))
+	f.Add("orders", "web", "payments", "web", uint8(0b0110))
+	f.Add("a", "b", "a", "c", uint8(0xff))
+	f.Add("orders", "web", "orders", "mobile", uint8(0b0001))
+	f.Fuzz(func(t *testing.T, apiA, consA, apiB, consB string, flags uint8) {
+		for _, n := range []string{apiA, consA, apiB, consB} {
+			if !nameRE.MatchString(n) || len(n) > 30 {
+				return
+			}
+		}
+		e := newEnv()
+		a := []API{cliAPI(apiA, "/"+apiA, consA, "user:a@example.com")}
+		a[0].Consumers[0].Rotation = int64(flags&3) + 1
+		if _, err := cli2Sync(e, a, "proj-a", flags&4 != 0); err != nil {
+			t.Fatalf("owner A's first sync failed: %v", err)
+		}
+		type snap struct {
+			products map[string]Product
+			apps     map[string]App
+			keys     map[string]Key
+			secrets  map[string]string
+		}
+		take := func() snap {
+			s := snap{products: map[string]Product{}, apps: map[string]App{}, keys: map[string]Key{}, secrets: map[string]string{}}
+			for id, p := range e.store.products {
+				if p.Project == "proj-a" {
+					s.products[id] = p
+				}
+			}
+			for id, ap := range e.store.apps {
+				if ap.Project == "proj-a" {
+					s.apps[id] = ap
+					if k, ok := e.store.keys[ap.ConsumerKey]; ok {
+						s.keys[ap.ConsumerKey] = k
+					}
+				}
+			}
+			for id, sec := range e.secrets.secrets {
+				if sec.owner == "proj-a" {
+					s.secrets[id] = fmt.Sprint(sec.readers, sec.versions)
+				}
+			}
+			return s
+		}
+		before := take()
+		b := []API{cliAPI(apiB, "/"+apiB, consB, "user:b@example.com")}
+		if flags&8 != 0 {
+			b = append(b, cliAPI(apiA, "/x-"+apiA, consA, "user:b@example.com"))
+		}
+		_, _ = cli2Sync(e, b, "proj-b", flags&16 != 0 || flags&8 != 0)
+		after := take()
+		if fmt.Sprint(before) != fmt.Sprint(after) {
+			t.Fatalf("owner B's sync changed owner A's data:\nbefore %+v\nafter  %+v", before, after)
+		}
+	})
+}

@@ -25,7 +25,7 @@ if err != nil {
 Other errors take the same path: Firestore outage, quota/permission errors, the client cancelling the request (the transaction uses `r.Context()`), and `DataTo` failures reset the counter to 1 (`quota.go:214-220`). `window_end` is written but never read, and documents are never deleted (unbounded growth unless a TTL policy is configured outside the code).
 
 ## Reproduction
-Overlay test `TestPOC3_QuotaContention` against `gcloud emulators firestore` (container `fs-POL`, port 8694): `allow 10`, 300 concurrent requests with the same identifier.
+Scratch test against the Firestore emulator: `allow 10`, 300 concurrent requests with the same identifier.
 ```
 contention: allow=10, 300 concurrent requests, passed=300
 ```

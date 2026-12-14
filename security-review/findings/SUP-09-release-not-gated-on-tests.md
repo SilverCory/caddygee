@@ -20,7 +20,7 @@
 - There is no `concurrency:` key in `release.yml`. Merge A then merge B gives two runs. If A's `docker` job finishes after B's, `ghcr.io/<repo>:latest` points to A's older code. Deployments that follow `:latest` (`docs/infrastructure.md`) then roll back, possibly past a security fix, while the newest semver tag shows otherwise. Both runs can also compute the same next version in `github-tag-action`.
 
 ## Reproduction
-Not run, since it needs pushes to the real repository. Read both workflows. `TestSecurity_SUP09_ReleaseGatedOnTestsAndSerialised` in `internal/securitytest/repo_security_sup_test.go` checks for both gaps.
+Not run, since it needs pushes to the real repository. Read both workflows. `TestSecurity_SUP09_ReleaseGatedOnTestsAndSerialised` in `internal/securitytest/workflows_test.go` checks for both gaps.
 
 ## Impact
 Security regression tests don't protect what gets shipped. A broken or regressed gateway image can be published, and `latest` can silently go backwards.

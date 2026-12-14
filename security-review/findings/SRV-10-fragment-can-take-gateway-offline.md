@@ -26,7 +26,7 @@ Fragments are pasted into the one shared site block, so site-level directives in
 Sync (`sync.go:61-94`) loads the stored fragment on every instance, and cold start writes it into each new instance's Caddyfile, so the effect spreads to the whole service and survives restarts. Cloud Run health checks would fail on `bind`/`tls`, so new revisions and scale-out also fail.
 
 ## Reproduction
-`integration/security_srv_test.go`, `TestSecurity_SRV10_FragmentCannotTakeGatewayOffline` (`CADDYGEE_SECURITY_RUN_OPEN=1 go test -tags integration ./integration/ -run TestSecurity_SRV10 -v`). `tenant-victim` deploys `route /orders/* { error "denied" 403 }`, then `tenant-evil` deploys one of the fragments above; each deploy returned 200. Observed through the Caddy listener:
+`integration/deploy_test.go`, `TestSecurity_SRV10_FragmentCannotTakeGatewayOffline` (`go test -tags integration ./integration/ -run TestSecurity_SRV10 -v`); before the fix each deploy below returned 200. `tenant-victim` deploys `route /orders/* { error "denied" 403 }`, then `tenant-evil` deploys one of the fragments above; each deploy returned 200. Observed through the Caddy listener:
 
 | Fragment | `GET /orders/1` | `POST /deploy` |
 |---|---|---|

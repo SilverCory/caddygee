@@ -91,6 +91,8 @@ Also log real but low-severity hardening gaps.
 
 Write one file per issue in `/home/cory/Documents/Workspaces/caddygee/security-review/findings/`, named `<AREA>-<NN>-<short-slug>.md`. For example, `SRV-03-allowlist-case-sensitive.md`. Number from 01 within your area.
 
+Unfixed findings are filed as draft security advisories rather than committed. Their file joins `security-review/findings/` in the PR that fixes them.
+
 Use this exact structure. No YAML frontmatter, and no heading deeper than `###`.
 
 ```markdown

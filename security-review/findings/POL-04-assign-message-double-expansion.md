@@ -26,7 +26,7 @@ if strings.Contains(s, "{") {
 Bare `{X}` templates are not affected because `ReplaceAllStringFunc` does not rescan its own output. Targets include KVM values, `calloutResponse.content`, `verifyapikey.*`, JWT claims, and `environment.name`. The same template path is used for request headers sent to the backend, so the client can also inject internal values into upstream headers.
 
 ## Reproduction
-Overlay test `TestPOC_AssignDoubleExpansion`:
+Scratch test:
 ```
 fs: private.backend_secret="s3cr3t", req.name="{private.backend_secret}" (client-supplied)
 set_header X-Name "{flowvar.req.name}"           => "s3cr3t"

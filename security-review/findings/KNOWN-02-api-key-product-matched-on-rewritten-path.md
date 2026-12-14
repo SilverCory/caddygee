@@ -19,7 +19,7 @@ Products were matched against the request path at the point the policy ran. Tran
 - **PR #9 (closed):** also accepting the client-sent path let a route that rewrites `/admin/x` to `/orders/x` accept an `/admin` key on the orders proxy.
 
 ## Reproduction
-`modules/apigeecompat/verify_api_key_rewrite_bypass_test.go` on `fix/verify-api-key-base-path` covers both cases.
+The `verify_api_key` tests in `modules/apigeecompat/verify_api_key_test.go` cover both cases.
 
 ## Impact
 A key for one proxy grants access to another proxy whose path suffix falls under the first proxy's base path. Where products use `["/"]`, any key grants access to every proxy.

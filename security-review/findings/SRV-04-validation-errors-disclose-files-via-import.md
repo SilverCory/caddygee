@@ -21,7 +21,7 @@ http.Error(w, fmt.Sprintf("fragment validation failed: %v", err), http.StatusBad
 (`main.go:277`), where `err` includes `strings.TrimSpace(string(out))` from `caddy adapt` (`main.go:509-511`). Gate 2 and Gate 3 do the same (`main.go:290`, `295`, `302`). `exec.Command` is run with a nil `Env`, so the subprocess inherits caddygee-server's environment (`DEBUG_SIGNING_KEY`, `CADDYGEE_*`, anything else set on the Cloud Run service). Gate 2 errors refer to the merged file, so they can also quote other tenants' fragment text.
 
 ## Reproduction
-`/tmp/claude-1000/-home-cory-Documents-Workspaces-caddygee/5aa3a0ca-ede2-4566-afa6-f929f74e098b/scratchpad/review-SRV/repo/integration/srv_poc_test.go` and `srv_poc2_test.go`:
+Scratch integration tests in a copy of the repo:
 
 | Fragment | Response |
 |---|---|

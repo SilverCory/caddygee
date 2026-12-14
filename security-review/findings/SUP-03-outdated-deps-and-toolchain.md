@@ -52,7 +52,7 @@ On the toolchain: `actions/setup-go` with `go-version-file: go.mod` installs exa
 go run golang.org/x/vuln/cmd/govulncheck@latest ./...
 go run golang.org/x/vuln/cmd/govulncheck@latest -tags integration ./...
 ```
-Both exit with status 3 and report the IDs above. Full output: `scratchpad/review-SUP/vuln.txt` and `vuln-int.txt`.
+Both exit with status 3 and report the IDs above.
 
 ## Impact
 Mostly remote DoS of the shared gateway: a process panic (GO-2026-6859, GO-2026-6865) or CPU and memory amplification. A crash takes down every tenant on that instance. The rest need a malicious upstream or tenant-enabled features.

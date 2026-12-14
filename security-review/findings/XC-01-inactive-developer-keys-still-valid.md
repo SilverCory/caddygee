@@ -19,7 +19,7 @@
 - `modules/apigeecompat/verify_api_key.go`: the resolution chain is `api_keys/<hash>` → `apps/<app_id>` (status must be `approved`) → `api_products/<id>`. `developer_id` is only copied into a flow variable.
 
 ## Reproduction
-`TestSecurity_XC01_InactiveDeveloperKeysRejected` (`integration/security_sys_test.go`, needs the Firestore emulator) creates a product, developer, app and key through the server's admin API, calls `DELETE /developers/<id>` (developer status becomes `inactive`), then calls a proxy with the key for the first time, so no cache is involved:
+`TestSecurity_XC01_InactiveDeveloperKeysRejected` (`integration/apikeys_test.go`, needs the Firestore emulator) creates a product, developer, app and key through the server's admin API, calls `DELETE /developers/<id>` (developer status becomes `inactive`), then calls a proxy with the key for the first time, so no cache is involved:
 
 ```
 key of a deactivated developer got 200, want 401: deactivating a developer must revoke its apps' keys

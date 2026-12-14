@@ -25,7 +25,7 @@ for i := 0; i <= len(s); i++ {
 This runs for every Step, RouteRule and conditional-target `when`, before any authentication step that comes later in the chain.
 
 ## Reproduction
-`modules/apigeecompat/security_trn_test.go`: `TestSecurity_TRN12_GlobMatchBoundedOnLongPath`.
+`modules/apigeecompat/condition_eval_external_test.go`: `TestSecurity_TRN12_GlobMatchBoundedOnLongPath`.
 
 | Path length | Time (`/**/a/**/b`, path `/a/a/a/...`) |
 |---|---|

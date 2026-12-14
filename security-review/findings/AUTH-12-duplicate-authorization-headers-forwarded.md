@@ -20,7 +20,7 @@
 - `verify_api_key` reads `r.Header.Get(headerName)` in the same way. A second `X-Api-Key` value reaches the upstream unchecked.
 
 ## Reproduction
-- Unit: `TestSecurity_AUTH12_DuplicateAuthorizationHeadersAreNotForwarded` in `modules/apigeecompat/security_auth_test.go`. With the headers `Bearer <valid>` and `Bearer <signed by another key, sub=admin>`, `verify_jwt` and `verify_google_idtoken` both called next with 2 `Authorization` values.
+- Unit: `TestSecurity_AUTH12_DuplicateAuthorizationHeadersAreNotForwarded` in `modules/apigeecompat/verify_jwt_test.go`. With the headers `Bearer <valid>` and `Bearer <signed by another key, sub=admin>`, `verify_jwt` and `verify_google_idtoken` both called next with 2 `Authorization` values.
 - Real Caddy (`verify_google_idtoken` + `reverse_proxy` to an echo upstream, using the bypass env only to stand in for a valid token):
   ```text
   upstream saw Authorization=Bearer allowed@example.com,Bearer forged-admin-token

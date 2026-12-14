@@ -25,7 +25,7 @@
 - The deploy server identifies the tenant by the token's service account email (`verifyIDToken`). Any token for that audience works there.
 
 ## Reproduction
-`TestSecurity_AUTH11_VerifiedIDTokenIsNotForwardedUpstream` in `modules/apigeecompat/security_auth_test.go`. The next handler, which stands in for `reverse_proxy`, received `Bearer caller-id-token` unchanged.
+`TestSecurity_AUTH11_VerifiedIDTokenIsNotForwardedUpstream` in `modules/apigeecompat/verify_google_idtoken_internal_test.go`. The next handler, which stands in for `reverse_proxy`, received `Bearer caller-id-token` unchanged.
 
 A real-Caddy check with `verify_google_idtoken` and `reverse_proxy` showed the upstream receiving the header. It was run with `CADDYGEE_BYPASS_IDTOKEN=1`, only so the gateway would accept a stand-in token; see AUTH-12.
 

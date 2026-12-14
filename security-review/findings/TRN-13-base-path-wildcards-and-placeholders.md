@@ -25,7 +25,7 @@
 - Path literals from conditions (`proxy.pathsuffix = "/{...}"`) go the same way. The TRN-01 fuzz target also found that a space in such a literal splits it into two `path` arguments, such as `/etc/passwd` or `comment`.
 
 ## Reproduction
-`internal/transpiler/security_trn_test.go`:
+`internal/transpiler/mapper_test.go`:
 - `TestSecurity_TRN13_BasePathWildcardsAndPlaceholdersRejected`: `/orders*`, `*`, `/*`, `/{http.request.header.x-route}` and `/orders/{path.0}` are all emitted as live wildcard or placeholder matchers.
 - `TestSecurity_TRN13_PlaceholderBasePathCannotCaptureOtherTenant`: a fragment with base `/{http.request.header.x-route}` is merged before a `/payments` tenant.
 ```text

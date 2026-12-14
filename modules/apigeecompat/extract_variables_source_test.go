@@ -1,8 +1,10 @@
 package apigeecompat
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
@@ -64,4 +66,41 @@ func TestExtractVars_VariablePatternProvisionRefusesUnreadableSources(t *testing
 			t.Errorf("variable_pattern on %q provisioned: the gateway can't read it", name)
 		}
 	}
+}
+
+func FuzzPOLExtractVarsProtectedNames(f *testing.F) {
+	f.Add("Bearer abc", "/users/42")
+	f.Add("Bearer {environment.name}", "/users/environment.name")
+	f.Add("Bearer a}b{c", "/users/%2Fx")
+	f.Add("", "/")
+	f.Fuzz(func(t *testing.T, authz, path string) {
+		protected := map[string]string{
+			"environment.name":         "prod",
+			"verifyapikey.VK.app_id":   "app-1",
+			"jwt.VJ.decoded.claim.sub": "user-1",
+		}
+		fs := polFS()
+		for k, v := range protected {
+			fs.Set(k, v)
+		}
+		ev := &ExtractVariables{Prefix: "auth", HeaderPatterns: map[string]string{"Authorization": "Bearer {token}"}, PathPatterns: []string{"/users/{id}"}}
+		r := httptest.NewRequest("GET", "/", nil)
+		r.URL.Path = "/" + strings.TrimPrefix(path, "/")
+		r.Header["Authorization"] = []string{authz}
+		r = r.WithContext(context.WithValue(r.Context(), flowStateKey, fs))
+		_ = ev.ServeHTTP(httptest.NewRecorder(), r, polNoop)
+		fs.mu.RLock()
+		defer fs.mu.RUnlock()
+		for k, v := range fs.vars {
+			if want, ok := protected[k]; ok {
+				if v != want {
+					t.Fatalf("extract_vars overwrote protected %s with %v", k, v)
+				}
+				continue
+			}
+			if k != "auth.token" && k != "auth.id" {
+				t.Fatalf("extract_vars wrote undeclared variable %q", k)
+			}
+		}
+	})
 }

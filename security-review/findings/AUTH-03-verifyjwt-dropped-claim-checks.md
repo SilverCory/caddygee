@@ -20,7 +20,7 @@ The Apigee VerifyJWT struct parses only the text of `<Algorithm>`, `<PublicKey>`
 - No field exists for `Subject` or `AdditionalClaims`, so those constraints are lost.
 
 ## Reproduction
-Modified `testdata/integration/verify_jwt` (copy in `scratchpad/review-AUTH/jwtb`) to use:
+Modified `testdata/integration/verify_jwt` to use:
 
 ```xml
 <Issuer ref="private.expected_iss"/>

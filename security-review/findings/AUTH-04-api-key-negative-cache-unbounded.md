@@ -20,7 +20,7 @@ Every unknown key causes one Firestore `Get` and inserts a negative entry into `
 - No rate limiting runs before the lookup. In the transpiled order, `spike_arrest` or `quota` usually run after `VerifyAPIKey`.
 
 ## Reproduction
-`scratchpad/review-AUTH/merged/modules/apigeecompat/zz_auth_poc_test.go`:
+Scratch test in `modules/apigeecompat`:
 
 ```text
 1000000 negative entries: heap +188 MiB (197 bytes/entry), map len 1000000

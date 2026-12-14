@@ -25,7 +25,7 @@ After the scoping fix, PostFlow request steps only run in the fallback route, fo
 - `mapper.go:414-416`: `if phase != "" { cfg.Phase = phase }` overrides the `response` phase that `buildAssignMessageConfig` derived from `AssignTo`.
 
 ## Reproduction
-Bundle `scratchpad/review-TRN/unsup/` with a TargetEndpoint PreFlow `VerifyAPIKey` (`Key`), and with `Strip-Internal` (AssignMessage removing `X-Internal-Secret` from the response) in both PreFlow/Response and PostFlow/Response. The fragment has no `verify_api_key`, no `Strip-Internal`, and no warning for either. Exit code 0.
+Scratch bundle with a TargetEndpoint PreFlow `VerifyAPIKey` (`Key`), and with `Strip-Internal` (AssignMessage removing `X-Internal-Secret` from the response) in both PreFlow/Response and PostFlow/Response. The fragment has no `verify_api_key`, no `Strip-Internal`, and no warning for either. Exit code 0.
 
 c14 has a PostFlow request AssignMessage `Tag`: the emitted `route @orders_admin { ... }` has no `assign_message`. It only appears in the trailing fallback `route { ... }`.
 

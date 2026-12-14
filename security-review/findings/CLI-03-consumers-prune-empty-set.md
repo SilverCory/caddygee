@@ -24,7 +24,7 @@ if errors.Is(err, os.ErrNotExist) {
 `consumersSyncCmd` passes the empty slice to `Sync` (`consumers.go:93`), whose prune loop deletes everything `ManagedApps`/`ManagedProducts` return (`sync.go:142-155`). Secret deletion is permanent. Contrast `deployclient.MakePlan`: `if opts.Prune && len(local) == 0 { return ... "--prune would remove every stored fragment" }` (`internal/deployclient/run.go:65`).
 
 ## Reproduction
-`TestPoC_WrongFileNamePrunesEverything` (scratch worktree): sync `orders` from `consumers-prod.yaml`, then `Load(dir, "consumers-prod.yml")` returns `[]` with `nil` error, and `Sync(..., Prune: true)` prints:
+Scratch unit test: sync `orders` from `consumers-prod.yaml`, then `Load(dir, "consumers-prod.yml")` returns `[]` with `nil` error, and `Sync(..., Prune: true)` prints:
 ```text
 app orders_web-app: remove, with its key and secret apikey_orders_web-app
 product orders: remove
