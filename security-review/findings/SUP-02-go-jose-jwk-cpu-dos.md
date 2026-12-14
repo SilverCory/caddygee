@@ -20,7 +20,7 @@
 - Caddy's default `MaxHeaderBytes` is 16 KiB (`caddyhttp/app.go:272` in v2.11.7), which caps the token at about 16 KB. That cap is why this is Low rather than higher. A library-level test with no header cap took 7.4 s for a 175 KB token.
 
 ## Reproduction
-Generator: `scratchpad/review-SUP/jose/gen/main.go`. It builds a header `{"alg":"RS256","jwk":{"kty":"RSA","n":p*q,"e":"AQAB","d":random,"p":64-bit prime,"q":large odd}}` with payload `e30` and a junk signature. I ran a built `caddy` with:
+A scratch generator builds a header `{"alg":"RS256","jwk":{"kty":"RSA","n":p*q,"e":"AQAB","d":random,"p":64-bit prime,"q":large odd}}` with payload `e30` and a junk signature. I ran a built `caddy` with:
 
 ```caddyfile
 route /orders/* {

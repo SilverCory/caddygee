@@ -26,7 +26,7 @@ These all pass the policy:
 Audience claims are compared by origin (`AudienceOrigin`). A Cloud Run service accepts tokens for either of its URLs (`https://svc-<hash>-<region>.a.run.app` and `https://svc-<number>.<region>.run.app`) and for any custom audiences. A tenant can claim the URL the owner didn't use and call the owner's private service through the gateway or directly. The gateway's own `CADDYGEE_AUDIENCE` isn't reserved either. This part wasn't run against Cloud Run.
 
 ## Reproduction
-`TestSecurity_SRV14_GoogleAuthTokenStaysWithItsAudience` deploys each fragment through `handleDeploy`. With `CADDYGEE_SECURITY_RUN_OPEN=1`, all four are accepted with 200. (Two routes with identical matchers are merged by the Caddyfile adapter into one route and caught; a second matcher that differs only by `method` is not.) No real token was minted.
+`TestSecurity_SRV14_GoogleAuthTokenStaysWithItsAudience` deploys each fragment through `handleDeploy`. Before the fix, all four were accepted with 200. (Two routes with identical matchers are merged by the Caddyfile adapter into one route and caught; a second matcher that differs only by `method` is not.) No real token was minted.
 
 ## Impact
 A tenant gets tokens, valid for an hour, that authenticate as the gateway to any unclaimed audience. That includes another tenant's second Cloud Run URL and anything that trusts the gateway's service account. It can then call those services directly, past every gateway policy.
@@ -36,4 +36,3 @@ Make the token unreadable to tenant handlers: have `google_auth` set the header 
 
 ## Confirmed by other reviewers
 - **Later route, one fragment:** the POL and AUTH reviewers confirmed the "later route" case at runtime. Within one fragment, a `google_auth` route and a `reverse_proxy` route to another host pass `checkFragment` if their matchers differ (for example `@a path /svc /svc/*` and `@b path /svc*`). Caddy sorts the more specific route first, and the token it sets reaches the second route's upstream. `TestSecurity_SRV14_GoogleAuthTokenNotExposedAtRuntime` (integration) sends the minted token over plain HTTP to another host this way.
-- **Audience variants:** audience ownership compares origins as strings. While another project owns `https://svc.example.com`, a project can still claim `http://svc.example.com`, `https://svc.example.com:443` or `https://svc.example.com.`, and so can `CADDYGEE_PATH_OWNERS` entries. Whether the receiving service accepts tokens with those audiences wasn't tested. See also [SYS-11](SYS-11-id-token-audiences-first-come.md).

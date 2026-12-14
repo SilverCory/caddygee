@@ -1,11 +1,15 @@
 package apigeecompat_test
 
 import (
+	"caddygee/modules/apigeecompat"
 	"encoding/json"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/caddyserver/caddy/v2/caddyconfig"
+	_ "github.com/caddyserver/caddy/v2/caddyconfig/httpcaddyfile"
+	_ "github.com/caddyserver/caddy/v2/modules/standard"
 )
 
 func TestSecurity_TRN07_WhenInnerRouteKeepsOrder(t *testing.T) {
@@ -64,4 +68,45 @@ func trnAdaptSiteErr(body string) ([]byte, error) {
 	src := "{\n\tadmin off\n}\n:1 {\n" + body + "\n}\n"
 	out, _, err := caddyconfig.GetAdapter("caddyfile").Adapt([]byte(src), nil)
 	return out, err
+}
+
+func trnAdaptSite(t *testing.T, body string) map[string]any {
+	t.Helper()
+	src := "{\n\tadmin off\n}\n:1 {\n" + body + "\n}\n"
+	out, _, err := caddyconfig.GetAdapter("caddyfile").Adapt([]byte(src), nil)
+	if err != nil {
+		t.Fatalf("adapt: %v", err)
+	}
+	var cfg map[string]any
+	if err := json.Unmarshal(out, &cfg); err != nil {
+		t.Fatal(err)
+	}
+	return cfg
+}
+
+func trnFindKey(v any, key string, fn func(parent map[string]any)) {
+	switch x := v.(type) {
+	case map[string]any:
+		if _, ok := x[key]; ok {
+			fn(x)
+		}
+		for _, val := range x {
+			trnFindKey(val, key, fn)
+		}
+	case []any:
+		for _, e := range x {
+			trnFindKey(e, key, fn)
+		}
+	}
+}
+
+func TestSecurity_TRN06_CaddyfileKeepsQuotedLiterals(t *testing.T) {
+	cfg := trnAdaptSite(t, "\troute {\n\t\twhen request.header.x-mode = \"a b\" {\n\t\t\traise_fault {\n\t\t\t\tstatus_code 401\n\t\t\t}\n\t\t}\n\t}")
+	var cond string
+	trnFindKey(cfg, "condition", func(p map[string]any) { cond, _ = p["condition"].(string) })
+	r := httptest.NewRequest("GET", "/x", nil)
+	r.Header.Set("X-Mode", "a b")
+	if !apigeecompat.EvalCondition(cond, r, nil) {
+		t.Errorf(`when request.header.x-mode = "a b" lost its quotes in the Caddyfile (became %q) and no longer matches "a b"`, cond)
+	}
 }

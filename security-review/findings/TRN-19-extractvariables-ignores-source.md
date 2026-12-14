@@ -18,7 +18,6 @@ The parser keeps only `<VariablePrefix>`, `<IgnoreUnresolvedVariables>`, `<Heade
 - `types.go:355-360`: no `Source`, `URIPath`, `QueryParam`, `FormParam` or `JSONPayload` field.
 - `mapper.go:932-941`: header patterns are keyed by header name only; `Variable` patterns become `path_patterns` and `v.Name` is discarded.
 - `extract_variables.go:66-100`: headers are read from `r.Header`, path patterns from `r.URL.Path`.
-- `<URIPath>`, `<QueryParam>`, `<FormParam>` and `<JSONPayload>` are dropped with no error (see TRN-21).
 
 ## Reproduction
 `TestSecurity_TRN19_ExtractVariablesDoesNotReadClientForOtherSources`, PreFlow `EV` then `Deny` when the check fails:

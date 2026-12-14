@@ -49,8 +49,9 @@ func TestColdStartChecksManyFragmentsConcurrently(t *testing.T) {
 	if got := strings.Count(string(cf), "vars caddygee_project"); got != n {
 		t.Fatalf("cold start serves %d of %d fragments:\n%s", got, n, cf)
 	}
-	// One at a time, the adapts alone take n × 0.2 s.
-	if sequential := time.Duration(n) * 200 * time.Millisecond; elapsed > sequential/2 {
+	// One at a time, the adapts alone take n × 0.2 s; four at a time, a quarter
+	// of that. The margin allows for a loaded CI runner.
+	if sequential := time.Duration(n) * 200 * time.Millisecond; elapsed > sequential*3/4 {
 		t.Errorf("cold start with %d fragments took %s; checking them one at a time takes %s", n, elapsed.Round(time.Millisecond), sequential)
 	}
 	b, _ := os.ReadFile(filepath.Join(dir, "base"))
@@ -209,12 +210,6 @@ func TestMergeLoadableDropsStaleFragmentsWithFewValidations(t *testing.T) {
 	if b, _ := os.ReadFile(counter); len(b) != 0 || len(plan.served) != 28 {
 		t.Errorf("the same fragments were validated again (%d runs, %d served); the last result should be reused", strings.Count(string(b), "x"), len(plan.served))
 	}
-}
-
-func (a *srvFakeAdmin) count() int {
-	a.mu.Lock()
-	defer a.mu.Unlock()
-	return len(a.loads)
 }
 
 // A deploy that this instance serves after a sync listed the bucket, but

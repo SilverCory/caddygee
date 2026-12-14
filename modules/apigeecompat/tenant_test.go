@@ -4,6 +4,8 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
+	"strings"
 	"testing"
 	"time"
 
@@ -82,4 +84,34 @@ func TestCheckAudienceBinding(t *testing.T) {
 			t.Errorf("checkAudienceBinding(%q, %q) accepted", c[0], c[1])
 		}
 	}
+}
+
+// FuzzAUTH2AudienceBindingSameHost: when checkAudienceBinding accepts a
+// target, the target is https and its host is the audience's host.
+func FuzzAUTH2AudienceBindingSameHost(f *testing.F) {
+	for _, s := range [][2]string{
+		{"https://svc.example.com/x", "https://svc.example.com"},
+		{"https://svc.example.com@evil.example/x", "https://svc.example.com"},
+		{"https://evil.example/svc.example.com", "https://svc.example.com"},
+		{"https://SVC.example.com:8443/", "https://svc.example.com"},
+		{"http://svc.example.com/", "https://svc.example.com"},
+		{"https://svc.example.com\\@evil.example/", "https://svc.example.com"},
+		{"https://{flowvar.h}/x", "https://svc.example.com"},
+	} {
+		f.Add(s[0], s[1])
+	}
+	f.Setenv("CADDYGEE_BYPASS_IDTOKEN", "")
+	f.Fuzz(func(t *testing.T, target, audience string) {
+		if checkAudienceBinding(target, audience) != nil {
+			return
+		}
+		tu, err := url.Parse(target)
+		if err != nil || tu.Scheme != "https" {
+			t.Fatalf("binding accepted %q for %q without https", target, audience)
+		}
+		au, _ := url.Parse(strings.TrimSpace(audience))
+		if !strings.EqualFold(tu.Hostname(), au.Hostname()) || tu.Hostname() == "" {
+			t.Fatalf("binding accepted target host %q for audience host %q", tu.Hostname(), au.Hostname())
+		}
+	})
 }

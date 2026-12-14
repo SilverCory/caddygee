@@ -26,7 +26,7 @@ Three components read three different paths for the same request:
 #10 checks products against the policy's `base_path` instead of the request path, which fixes the key bypass for transpiled routes that carry `base_path`. Routes without it, including hand-written fragments and the subroute case in AUTH-02, still use `r.URL.Path`. The unstripped, traversal-bearing path reaching the upstream isn't addressed by #10.
 
 ## Reproduction
-Rows in `TestSecurity_SYS04_MultiTenantClientAttacks` (`integration/security_sys_test.go`), with tenants A (`/orders`), B (`/payments`, `POST /charge` needs a key) and keys seeded in the Firestore emulator:
+Rows in `TestSecurity_MultiTenantClientAttacks` (`integration/tenant_isolation_test.go`), with tenants A (`/orders`), B (`/payments`, `POST /charge` needs a key) and keys seeded in the Firestore emulator:
 
 ```
 A key traversing into B (POST /orders/..%2fpayments/charge, X-Api-Key: <A's key>):

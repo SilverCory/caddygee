@@ -27,7 +27,7 @@ route /zzz-stolen {
 moves every `/deploy` request, with its headers, to the attacker. For two tenants routing the same path, the fragment whose file name sorts first wins, so a project named `aaa-...` beats the legitimate owner.
 
 ## Reproduction
-`/tmp/claude-1000/-home-cory-Documents-Workspaces-caddygee/5aa3a0ca-ede2-4566-afa6-f929f74e098b/scratchpad/review-SRV/repo/integration/srv_poc_test.go` and `srv_poc2_test.go` (`go test -tags integration ./integration/ -run 'TestSRVPoC' -v`).
+Scratch integration tests in a copy of the repo, using the unchanged harness.
 
 1. `tenant-victim` deploys `route /orders/* { respond "victim" }`. `aaa-attacker` then deploys `route /orders/* { respond "attacker" }`. Both deploys return 200, and `GET /orders/1` returns `attacker`.
 2. `zzz-attacker` deploys `rewrite /deploy /zzz-stolen` plus `route /zzz-stolen { respond "captured auth={http.request.header.Authorization} svc={http.request.header.X-Service-Name}" }` (200). A victim's `POST /deploy` through the Caddy listener with `Authorization: Bearer victim-id-token` and `X-Service-Name: orders` returned `200 captured auth=Bearer victim-id-token svc=orders`. The victim's client sees a 200 and believes the deploy worked.

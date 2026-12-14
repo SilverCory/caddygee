@@ -1,10 +1,13 @@
 package apigeecompat
 
 import (
+	"caddygee/internal/condition"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
 )
@@ -230,4 +233,184 @@ type condInnerRec struct{ ran bool }
 func (h *condInnerRec) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp.Handler) error {
 	h.ran = true
 	return nil
+}
+
+func TestSecurity_POL01_ConditionPathIsNormalised(t *testing.T) {
+	for _, p := range []string{"//admin/users", "/./admin/users", "/x/../admin/users"} {
+		r := polReq("GET", "/", polFS())
+		r.URL.Path = p
+		if !evalCondition(`proxy.pathsuffix MatchesPath "/admin/**"`, r, polFS()) {
+			t.Errorf("path %q is not matched by MatchesPath \"/admin/**\"; a guard on /admin/** is skipped for a path the backend treats as /admin/users", p)
+		}
+	}
+}
+
+func TestSecurity_POL05_NonStringFlowVarsCompareAsStrings(t *testing.T) {
+	fs := polFS()
+	fs.Set("jwt.VJ.decoded.claim.email_verified", false)
+	fs.Set("jwt.VJ.decoded.claim.tier", float64(3))
+	r := polReq("GET", "/", fs)
+	for _, c := range []string{
+		`jwt.VJ.decoded.claim.email_verified = false`,
+		`jwt.VJ.decoded.claim.email_verified = "false"`,
+		`jwt.VJ.decoded.claim.tier = 3`,
+		`jwt.VJ.decoded.claim.tier > 2`,
+	} {
+		if !evalCondition(c, r, fs) {
+			t.Errorf("condition %q is false: non-string JWT claims read as empty, so the guarded step is skipped", c)
+		}
+	}
+
+	j := &JavaScriptCallout{Source: `context.setVariable("blocked", true); context.setVariable("n", 5);`}
+	if err := j.Provision(polCtx()); err != nil {
+		t.Fatal(err)
+	}
+	fs2 := polFS()
+	r2 := polReq("GET", "/", fs2)
+	if err := j.ServeHTTP(httptest.NewRecorder(), r2, polNoop); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []string{`blocked = true`, `blocked`, `n > 3`} {
+		if !evalCondition(c, r2, fs2) {
+			t.Errorf("condition %q is false after JavaScript set a boolean/number; a RaiseFault guarded by it fails open", c)
+		}
+	}
+
+	q := &Quota{LimitRef: "lim", Interval: 60}
+	if err := q.Provision(polCtx()); err != nil {
+		t.Fatal(err)
+	}
+	var codes []int
+	for i := 0; i < 2; i++ {
+		fs3 := polFS()
+		fs3.Set("lim", int64(1))
+		w := httptest.NewRecorder()
+		_ = q.ServeHTTP(w, polReq("GET", "/", fs3), polNoop)
+		codes = append(codes, w.Code)
+	}
+	if codes[1] != http.StatusTooManyRequests {
+		t.Errorf("quota limit_ref set to the number 1 was ignored; second request got %d, want 429", codes[1])
+	}
+}
+
+func TestSecurity_POL06_ConditionsEvaluateLikeApigee(t *testing.T) {
+	fs := polFS()
+	fs.Set("role", "ADMIN")
+	r := polReq("GET", "/orders?debug=true", fs)
+	r.URL.Path = "/admin/users"
+	cases := []struct {
+		cond string
+		want bool
+	}{
+		{`request.verb = "POST" || request.verb = "GET"`, true},
+		{`request.verb = "GET" && request.header.x = "1"`, false},
+		{`proxy.pathsuffix ~~ "/public.*"`, false},
+		{`proxy.pathsuffix JavaRegex "/public.*"`, false},
+		{`proxy.pathsuffix =| "/admin"`, true},
+		{`request.verb == "GET" xyz garbage`, false},
+		{`role = "admin"`, false},
+		{`role := "admin"`, true},
+		{`request.queryparam.debug = "true"`, true},
+	}
+	for _, c := range cases {
+		if got := evalCondition(c.cond, r, fs); got != c.want {
+			t.Errorf("condition %q evaluated to %v, Apigee gives %v", c.cond, got, c.want)
+		}
+	}
+}
+
+func TestSecurity_POL06_WhenKeepsQuotedValues(t *testing.T) {
+	h, err := polParse(t, "when request.header.x-role = \"a b\" {\n raise_fault {\n status_code 403\n }\n}", parseConditionalCaddyfile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := h.(*Conditional)
+	r := polReq("GET", "/", polFS())
+	r.Header.Set("X-Role", "a")
+	if evalCondition(c.Condition, r, polFS()) {
+		t.Errorf("condition parsed as %q matches header value \"a\"; the quoted literal \"a b\" was split", c.Condition)
+	}
+}
+
+// FuzzPOLWhenPartialParseNeverTrue: appending a token that is never valid
+// Apigee syntax must not leave the condition true.
+func FuzzPOLWhenPartialParseNeverTrue(f *testing.F) {
+	for _, s := range []string{`request.verb = "GET"`, `request.verb = "GET" && x = "1"`, `request.header.a != null`, `NOT (x = "1")`, `request.verb`, `(request.verb = "GET")`} {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, expr string) {
+		r := polReq("GET", "/", polFS())
+		r.Header.Set("A", "1")
+		full := expr + " @@unparseable@@"
+		if evalCondition(full, r, polFS()) {
+			t.Fatalf("condition %q contains unparseable input but evaluated true", full)
+		}
+	})
+}
+
+func TestSecurity_POL20_MatchesPathIsLinear(t *testing.T) {
+	path := strings.Repeat("/a", 8000)
+	r := polReq("GET", "/", polFS())
+	r.URL.Path = path
+	start := time.Now()
+	evalCondition(`proxy.pathsuffix MatchesPath "/**/a/**/x"`, r, polFS())
+	if d := time.Since(start); d > 50*time.Millisecond {
+		t.Errorf("MatchesPath with two ** took %v on a 16 KB client path; cost grows polynomially with path length", d)
+	}
+}
+
+// FuzzPOL2FlowStepPathConditionsAgree: a MatchesPath, StartsWith or = condition
+// on proxy.pathsuffix selects the same requests as a Flow condition (Caddy
+// path_regexp from the transpiler) and as a Step condition (when). Patterns
+// with ** or backslashes (TRN-16) and suffixes with control
+// characters, which reject_ambiguous_path refuses, are left out.
+func FuzzPOL2FlowStepPathConditionsAgree(f *testing.F) {
+	for _, s := range [][3]string{
+		{"MatchesPath", "/items/*", "/items/42"},
+		{"MatchesPath", "/items/*/x", "/items/a/x"},
+		{"MatchesPath", "/*", "/"},
+		{"StartsWith", "/items", "/items2"},
+		{"=", "/items", "/items"},
+		{"MatchesPath", "/a*b", "/axxb"},
+	} {
+		f.Add(s[0], s[1], s[2])
+	}
+	f.Fuzz(func(t *testing.T, op, pattern, suffix string) {
+		switch op {
+		case "MatchesPath", "StartsWith", "=":
+		default:
+			return
+		}
+		if strings.Contains(pattern, "**") || strings.ContainsAny(pattern, "\\\"'") || !strings.HasPrefix(suffix, "/") {
+			return
+		}
+		if strings.IndexFunc(suffix, func(c rune) bool { return c < 0x20 || c == 0x7f }) >= 0 {
+			return
+		}
+		full := "/orders" + suffix
+		if cleanRequestPath(full) != full {
+			return
+		}
+		cond := `proxy.pathsuffix ` + op + ` "` + pattern + `"`
+		node, err := condition.Parse(cond)
+		if err != nil {
+			return
+		}
+		m := condition.Translate(node, "/orders")
+		if len(m.Unsupported) > 0 || m.PathRegexp == "" {
+			return
+		}
+		if _, err := parseCondition(cond); err != nil {
+			return
+		}
+		re, err := regexp.Compile(m.PathRegexp)
+		if err != nil {
+			t.Fatalf("%s: transpiler regexp %q doesn't compile: %v", cond, m.PathRegexp, err)
+		}
+		flow := re.MatchString(full)
+		step := EvalCondition(cond, polReq(http.MethodGet, "/", nil), pol2PathsFS("/orders", full))
+		if flow != step {
+			t.Fatalf("%s on %s: flow=%v step=%v", cond, full, flow, step)
+		}
+	})
 }

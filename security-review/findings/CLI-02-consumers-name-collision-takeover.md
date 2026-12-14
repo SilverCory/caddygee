@@ -20,7 +20,7 @@ Product and app IDs come only from the proxy folder name and consumer name. A se
 - `Exists` (`gcp.go:127`) ignores the `managed-by` label `Create` sets, so a pre-existing, hand-made secret named `apikey_<api>_<consumer>` is adopted: its readers are replaced and a key version is added to it.
 
 ## Reproduction
-`TestPoC_NameCollisionTakesOverSecretReaders` (scratch worktree):
+Scratch unit test:
 
 1. Owner B syncs `payments` / consumer `web`, readers `[serviceAccount:b@...]`, base path `/payments`.
 2. Owner A syncs its own folder also named `payments` / consumer `web`, readers `[user:attacker@example.com]`, bundle base path `/a-payments`.

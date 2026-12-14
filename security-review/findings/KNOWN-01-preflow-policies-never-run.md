@@ -49,4 +49,4 @@ Even in the right order, an unmatched PreFlow route would apply to every proxy o
 Requests with no credentials reach the upstream on any proxy that authenticates in PreFlow.
 
 ## Recommendation
-Emit one route per proxy endpoint, matched on its base path, containing the PreFlow steps followed by the flows as nested routes. This is implemented on fix/preflow-scope. Keep `TestPreFlowVerifyAPIKeyScopedToProxy` and the transpiler tests in `internal/transpiler/endpoint_scope_test.go` as regression tests.
+Emit one route per proxy endpoint, matched on its base path, containing the PreFlow steps followed by the flows as nested routes. This is implemented on fix/preflow-scope. Keep `TestPreFlowVerifyAPIKeyScopedToProxy` and the transpiler tests in `internal/transpiler/` as regression tests.

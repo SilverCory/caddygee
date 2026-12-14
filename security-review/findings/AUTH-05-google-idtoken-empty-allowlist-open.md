@@ -15,7 +15,7 @@
 Without `<AllowedEmails>`, the module accepts any Google-signed ID token whose `aud` matches. Anyone can mint such a token for an arbitrary audience by creating a service account in their own project. So the policy authenticates nothing. The description, "verifies Cloud Run service-to-service callers", suggests Cloud Run IAM semantics, but no IAM check takes place.
 
 ## Details
-- `idtoken.Validate` (google.golang.org/api v0.302.0) checks only the signature (RS256 against Google's OAuth2 certificates, or ES256 against IAP's keys), `exp` and that `aud` equals the configured audience. It doesn't check `iss` (see SRV-07) or who the caller is.
+- `idtoken.Validate` (google.golang.org/api v0.302.0) checks only the signature (RS256 against Google's OAuth2 certificates, or ES256 against IAP's keys), `exp` and that `aud` equals the configured audience. It doesn't check who the caller is.
 - `verify_google_idtoken.go:98`: the allowlist runs only when `len(v.AllowedEmails) > 0`.
 - `email_verified` and `hd` are never checked. `hd` is only stored in a flow variable.
 - The transpiler emits no `allowed_emails` when the XML has none, and the policy still deploys.

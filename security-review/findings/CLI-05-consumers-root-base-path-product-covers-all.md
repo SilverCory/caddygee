@@ -26,8 +26,8 @@ if bp == "" || path == bp || strings.HasPrefix(path, bp+"/") { return true }
 The same prefix rule also makes a product for `/orders` cover a separate proxy at `/orders/admin`.
 
 ## Reproduction
-- `TestPoC_RootBasePathProduct` (scratch worktree, `internal/apikeys`): a bundle without `<BasePath>` loads with `base paths [/]`.
-- `TestPoC_RootProductCoversAll` (scratch worktree, `modules/apigeecompat`): `productCovers([/], "/payments")`, `"/admin/x"` and `"/orders"` all return `true`.
+- Scratch test in `internal/apikeys`: a bundle without `<BasePath>` loads with `base paths [/]`.
+- Scratch test in `modules/apigeecompat`: `productCovers([/], "/payments")`, `"/admin/x"` and `"/orders"` all return `true`.
 
 ## Impact
 A key issued for the root proxy unlocks every `verify_api_key`-protected proxy on the gateway, including other tenants'. Precondition: some consumers file sits beside a bundle with no base path or `/`, or a nested-path layout as above.

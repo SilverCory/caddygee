@@ -27,7 +27,7 @@ tokens = append(tokens, s[i:j+1]) // condition.go:93
 The quoted token is also kept with its backslashes. `"a\"b"` becomes the literal `a\"b`, not `a"b`.
 
 ## Reproduction
-`internal/condition/security_trn_test.go`: `TestSecurity_TRN11_MalformedConditionReturnsError` and `FuzzConditionParseNeverPanics`.
+`internal/condition/condition_test.go`: `TestSecurity_TRN11_MalformedConditionReturnsError` and `FuzzConditionParseNeverPanics`.
 ```text
 condition.Parse("request.verb = \"GET") panicked: runtime error: slice bounds out of range [:20] with length 19
 condition.Parse("\"") panicked: runtime error: slice bounds out of range [:2] with length 1

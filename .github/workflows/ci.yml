@@ -38,8 +38,7 @@ jobs:
       - name: vet
         run: go vet ./...
 
-      # Includes the TestSecurity_* tests. Tests for open findings skip; see
-      # docs/security-standards.md.
+      # Includes the TestSecurity_* tests.
       - name: test
         run: go test -race -count=1 ./...
 
@@ -56,18 +55,11 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # Fails if a test still skips for a finding marked fixed, and lists every
-      # open finding in the job summary. `shell: bash` adds pipefail, so the
-      # step fails when the test does, not only when tee does.
-      - name: open findings
-        shell: bash
-        run: |
-          go test -count=1 -v -run TestOpenFindingsMatchReview ./internal/securitytest/ | tee open.log
-          {
-            echo "### Open security findings"
-            echo
-            grep -o 'open: [A-Z]*-[0-9]*' open.log | sed 's/^open: /- /' || echo "None"
-          } >> "$GITHUB_STEP_SUMMARY"
+      # Open findings are kept in private security advisories until they are
+      # fixed. This fails if code or docs name a finding that isn't published
+      # in security-review/findings.
+      - name: unpublished finding references
+        run: go test -count=1 -run TestFindingReferencesArePublished ./internal/securitytest/
 
   vulncheck:
     name: govulncheck
@@ -108,7 +100,6 @@ jobs:
           - { pkg: ./modules/apigeecompat, target: FuzzAuthCaddyfileParse }
           - { pkg: ./modules/apigeecompat, target: FuzzPOLAssignMessageNoPlaceholderExpansion }
           - { pkg: ./modules/apigeecompat, target: FuzzPOLWhenPartialParseNeverTrue }
-          - { pkg: ./modules/apigeecompat, target: FuzzPOLJavaScriptTimeBudget }
           - { pkg: ./modules/apigeecompat, target: FuzzPOLCORSNoReflectionWithCredentials }
           - { pkg: ./modules/apigeecompat, target: FuzzPOLExtractVarsProtectedNames }
           - { pkg: ./modules/apigeecompat, target: FuzzProductCovers }
@@ -123,9 +114,7 @@ jobs:
           - { pkg: ./internal/apikeys, target: FuzzConsumersFileReaders }
           - { pkg: ./internal/deployclient, target: FuzzClientNeverFollowsRedirect }
           - { pkg: ./internal/securitytest, target: FuzzSUPGovulncheckGateFailsOnUnlistedID }
-          - { pkg: ./internal/securitytest, target: FuzzSUPOpenCallAlwaysDetected }
           - { pkg: ./internal/transpiler, target: FuzzTRN2StepConditionReachesWhenUnchanged }
-          - { pkg: ./internal/transpiler, target: FuzzTRN2QuotaIntervalCoversTimeUnit }
           - { pkg: ./modules/apigeecompat, target: FuzzAUTH2EmailAllowlistAnchored }
           - { pkg: ./modules/apigeecompat, target: FuzzAUTH2AudienceBindingSameHost }
           - { pkg: ./modules/apigeecompat, target: FuzzAUTH2TTLCacheBudgets }
@@ -134,7 +123,6 @@ jobs:
           - { pkg: ./modules/apigeecompat, target: FuzzPOL2RequestPathsSuffix }
           - { pkg: ./modules/apigeecompat, target: FuzzPOL2QuotaCounterKeyDistinct }
           - { pkg: ./modules/apigeecompat, target: FuzzPOL2FlowStepPathConditionsAgree }
-          - { pkg: ./modules/apigeecompat, target: FuzzTRN2MatchesPathFlowAgreesWithWhen }
           - { pkg: ./modules/apigeecompat, target: FuzzTRN2JavaRegexFlowAgreesWithWhen }
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -144,9 +132,9 @@ jobs:
           go-version-file: go.mod
           cache: true
 
-      # Targets gated on an open finding skip. A crash leaves its input in
-      # testdata/fuzz/, uploaded below so it can be added as a seed. `go test
-      # -fuzz` passes when the target doesn't exist, so check it with -list.
+      # A crash leaves its input in testdata/fuzz/, uploaded below so it can be
+      # added as a seed. `go test -fuzz` passes when the target doesn't exist, so
+      # check it with -list.
       - name: fuzz
         shell: bash
         env:

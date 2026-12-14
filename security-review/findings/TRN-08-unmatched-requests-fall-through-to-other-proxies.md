@@ -22,7 +22,7 @@ A proxy's endpoint route ends in a subroute of its flows. When no flow matches a
 - Unrelated to tenant intent: SRV-02 covers a malicious tenant deliberately claiming another tenant's base path.
 
 ## Reproduction
-Scratch: `scratchpad/review-TRN/mt4/`. The victim (base `/payments`) has flows `list` (`request.verb = "GET"`) and `admin` (`/admin/**` + Deny) and no PostFlow. A second tenant's bundle has `<BasePath>/</BasePath>` and no flows. Both were transpiled with `--fragment` and merged with `caddygee-cli merge`, and each backend echoes its name.
+Scratch bundles. The victim (base `/payments`) has flows `list` (`request.verb = "GET"`) and `admin` (`/admin/**` + Deny) and no PostFlow. A second tenant's bundle has `<BasePath>/</BasePath>` and no flows. Both were transpiled with `--fragment` and merged with `caddygee-cli merge`, and each backend echoes its name.
 ```text
 POST /payments/charge -> tenant-C backend saw /payments/charge key=victim-key [200]
 GET  /payments/charge -> tenant-A backend saw /charge [200]

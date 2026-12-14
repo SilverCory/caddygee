@@ -29,10 +29,10 @@ log {
 Keys that reach the log:
 - Header keys: `verify_api_key` with `api_key_ref request.header.<name>` (`verify_api_key.go`, `resolveKey`).
 - Query keys: bundles that extract the key from `request.queryparam.apikey` with `ExtractVariables`. The whole `uri` is logged.
-- Debug tokens: never expire (see POL-15), so a logged token is a permanent debug credential.
+- Debug tokens: a logged token is a debug credential.
 
 ## Reproduction
-Scratch integration test `review-SYS/itest/log_test.go` (harness copy). One proxy deployed, then:
+Scratch integration test (harness copy). One proxy deployed, then:
 
 ```
 GET /orders/list?apikey=QUERYKEY123

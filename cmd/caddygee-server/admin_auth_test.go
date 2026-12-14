@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -96,5 +97,46 @@ func decodeJSON(t *testing.T, b []byte, v any) {
 	t.Helper()
 	if err := json.Unmarshal(b, v); err != nil {
 		t.Fatalf("decoding %s: %v", b, err)
+	}
+}
+
+func TestSecurity_SRV05_AppCannotBeCreatedForAnotherProjectsProduct(t *testing.T) {
+	s := srvAdminServer(t)
+	product := fmt.Sprintf("srv05-orders-%d", time.Now().UnixNano())
+	if rec := srvAdminCall(t, s, s.handleProducts, http.MethodPost, "/products", "a@project-a.iam.gserviceaccount.com",
+		map[string]any{"name": product, "base_paths": []string{"/orders"}}); rec.Code != http.StatusCreated {
+		t.Fatalf("project-a creating its product: %d %s", rec.Code, rec.Body)
+	}
+	if rec := srvAdminCall(t, s, s.handleDevelopers, http.MethodPost, "/developers", "b@project-b.iam.gserviceaccount.com",
+		map[string]any{"email": "dev@example.com"}); rec.Code != http.StatusCreated {
+		t.Fatalf("creating developer: %d %s", rec.Code, rec.Body)
+	}
+	rec := srvAdminCall(t, s, s.handleApps, http.MethodPost, "/apps", "b@project-b.iam.gserviceaccount.com",
+		map[string]any{"name": "steal", "developer_id": "dev-example-com", "product_ids": []string{product}})
+	if rec.Code == http.StatusCreated {
+		t.Errorf("project-b minted an API key for project-a's product %q: %s", product, rec.Body)
+	}
+}
+
+func TestSecurity_SRV05_ProductCannotBeOverwrittenByAnotherProject(t *testing.T) {
+	s := srvAdminServer(t)
+	product := fmt.Sprintf("srv05-payments-%d", time.Now().UnixNano())
+	if rec := srvAdminCall(t, s, s.handleProducts, http.MethodPost, "/products", "a@project-a.iam.gserviceaccount.com",
+		map[string]any{"name": product, "base_paths": []string{"/payments"}}); rec.Code != http.StatusCreated {
+		t.Fatalf("project-a creating its product: %d %s", rec.Code, rec.Body)
+	}
+	srvAdminCall(t, s, s.handleProducts, http.MethodPost, "/products", "b@project-b.iam.gserviceaccount.com",
+		map[string]any{"name": product, "base_paths": []string{"/"}})
+	srvAdminCall(t, s, s.handleProduct, http.MethodPut, "/products/"+product, "b@project-b.iam.gserviceaccount.com",
+		map[string]any{"base_paths": []string{"/"}})
+
+	snap, err := s.fsClient.Collection("api_products").Doc(product).Get(context.Background())
+	if err != nil {
+		t.Fatalf("reading product: %v", err)
+	}
+	var doc productDoc
+	_ = snap.DataTo(&doc)
+	if len(doc.BasePaths) != 1 || doc.BasePaths[0] != "/payments" || doc.CreatedBy != "a@project-a.iam.gserviceaccount.com" {
+		t.Errorf("project-b changed project-a's product: base_paths=%v created_by=%s", doc.BasePaths, doc.CreatedBy)
 	}
 }

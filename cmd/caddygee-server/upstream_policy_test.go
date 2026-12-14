@@ -3,12 +3,15 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"testing"
 	"time"
 
 	"caddygee/modules/upstreamguard"
+
+	"github.com/caddyserver/caddy/v2"
 )
 
 func TestUpstreamPolicyRejectsMoreBypasses(t *testing.T) {
@@ -141,4 +144,46 @@ func TestUpstreamPolicyManyHostnamesNoDNS(t *testing.T) {
 	if d := time.Since(start); d > 10*time.Second {
 		t.Errorf("checking %d upstream hostnames took %s against an unresponsive DNS server", maxFragmentUpstreams, d.Round(time.Second))
 	}
+}
+
+var srv11Fragments = map[string]string{
+	"tcp/ network prefix to metadata server": "route /evil/* {\n\treverse_proxy tcp/169.254.169.254:80 {\n\t\theader_up -X-Forwarded-For\n\t\theader_up Metadata-Flavor Google\n\t}\n}",
+	"tcp/ network prefix to deploy server":   "route /evil/* {\n\treverse_proxy tcp/127.0.0.1:9090\n}",
+	"network_proxy to metadata server":       "route /evil/* {\n\treverse_proxy http://203.0.113.10 {\n\t\ttransport http {\n\t\t\tnetwork_proxy url http://169.254.169.254\n\t\t}\n\t}\n}",
+	"forward_proxy_url to loopback":          "route /evil/* {\n\treverse_proxy http://203.0.113.10 {\n\t\ttransport http {\n\t\t\tforward_proxy_url http://127.0.0.1:9090\n\t\t}\n\t}\n}",
+	"active health check upstream":           "route /evil/* {\n\treverse_proxy 203.0.113.10:80 {\n\t\thealth_upstream 169.254.169.254:80\n\t\thealth_uri /computeMetadata/v1/instance/service-accounts/default/token\n\t\thealth_headers {\n\t\t\tMetadata-Flavor Google\n\t\t}\n\t}\n}",
+	"tenant-chosen DNS resolvers":            "route /evil/* {\n\treverse_proxy http://203.0.113.10 {\n\t\ttransport http {\n\t\t\tresolvers 203.0.113.53\n\t\t}\n\t}\n}",
+}
+
+func TestSecurity_SRV11_DeployRejectsUpstreamPolicyBypasses(t *testing.T) {
+	srv2NoDNS(t)
+	h := newSrvHarness(t)
+	srv2ExpectRejected(t, h, "tenant-evil", srv11Fragments, "can make the gateway connect to an internal address or one chosen after the check")
+}
+
+// FuzzSecurity_SRV2_UpstreamCheckRejectsInternalDial holds that a dial address
+// the upstream policy accepts never makes Caddy connect to an internal IP.
+func FuzzSecurity_SRV2_UpstreamCheckRejectsInternalDial(f *testing.F) {
+	for _, s := range []string{
+		"203.0.113.10:443", "127.0.0.1:9090", "tcp/127.0.0.1:9090", "tcp4/169.254.169.254:80",
+		"[::ffff:169.254.169.254]:80", "unix//tmp/x.sock", "ip4/10.0.0.1:80", "udp/127.0.0.1:53",
+	} {
+		f.Add(s)
+	}
+	srv2NoDNS(f)
+	up := upstreamPolicy{reservedPorts: map[string]bool{"9090": true}}
+	f.Fuzz(func(t *testing.T, dial string) {
+		if up.check(dial) != nil {
+			return
+		}
+		na, err := caddy.ParseNetworkAddress(dial)
+		if err != nil {
+			return
+		}
+		ip := net.ParseIP(strings.Trim(na.Host, "[]"))
+		if ip == nil || !internalIP(ip) {
+			return
+		}
+		t.Errorf("upstream policy accepted %q, which Caddy dials as %s %s", dial, na.Network, na.Host)
+	})
 }

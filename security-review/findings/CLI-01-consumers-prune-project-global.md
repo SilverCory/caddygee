@@ -28,7 +28,7 @@ for _, id := range sortedKeys(apps) {
 Compare `deploy --prune`, which the server scopes to the caller's project and which is documented as dangerous with several branches (`docs/deploying-a-proxy.md:80`). `docs/api-keys.md` has no equivalent warning and no ownership concept.
 
 ## Reproduction
-Unit test against the PR's fakes (`internal/apikeys/poc_review_test.go` in a scratch worktree, `TestPoC_PruneDeletesOtherPipelinesConsumers`):
+Scratch unit test against the PR's fakes:
 
 1. Sync `payments` with consumer `web` (tenant B).
 2. Sync only `orders` with consumer `web` and `Prune: true` (tenant A).

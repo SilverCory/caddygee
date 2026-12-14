@@ -27,7 +27,7 @@ deploy aa-evil/login    -> 200   route /[o]rders/v1/login { respond attacker-log
 GET /orders/x         -> 200 "victim"
 GET /orders/v1/login  -> 200 "attacker-login"
 ```
-`TestSecurity_SRV12_GlobPathCannotClaimAnotherTenantsPath` and the fuzz target `FuzzSecurity_SRV2_ClaimCoversCaddyPathMatch` (seeds `/[o]rders`, `/order?`, `/x\y`) fail with `CADDYGEE_SECURITY_RUN_OPEN=1`.
+`TestSecurity_SRV12_GlobPathCannotClaimAnotherTenantsPath` and the fuzz target `FuzzSecurity_SRV2_ClaimCoversCaddyPathMatch` (seeds `/[o]rders`, `/order?`, `/x\y`) failed before the fix.
 
 ## Impact
 A tenant whose project ID sorts before the victim's can take any exact path, or a whole subtree via `/[o]rders/v1/login` plus its `/*` form. It receives the victim's users' credentials and API keys and answers in the victim's name. `CADDYGEE_PATH_OWNERS` doesn't help, as it uses the same comparison.

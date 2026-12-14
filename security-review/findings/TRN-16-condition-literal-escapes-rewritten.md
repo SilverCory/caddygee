@@ -22,7 +22,7 @@ The TRN-11 fix made `condition.Parse` remove the backslash from every `\x` pair 
 - `mapper.go:560-563`: `strings.Fields` + join collapses whitespace everywhere in the condition, including inside quoted literals, so `request.header.x-mode = "a  b"` reaches `when` as `"a b"`.
 
 ## Reproduction
-`TestSecurity_TRN16_RegexEscapesKeptInFlowConditions` in `internal/transpiler/security_trn2_test.go`, base `/orders`, `Deny` = RaiseFault 401 standing in for auth:
+`TestSecurity_TRN16_RegexEscapesKeptInFlowConditions` in `internal/transpiler/mapper_test.go`, base `/orders`, `Deny` = RaiseFault 401 standing in for auth:
 ```text
 flow user: proxy.pathsuffix ~~ "/users/\d+" + Deny; flow rest: MatchesPath "/**"
   emitted: path_regexp "^(?i:/orders)(?:/users/d+)$"
@@ -33,7 +33,7 @@ flow css: ~~ "/public/[a-z]+\.css" (no auth); flow rest: "/**" + Deny
 PreFlow step Deny when request.header.x-mode = "a  b"
   GET with X-Mode: "a  b" -> 200 (condition became "a b")
 ```
-The same `"/pre/\d+"` as a PreFlow step condition correctly denies `/pre/1`. `FuzzTRN2JavaRegexFlowAgreesWithWhen` (`modules/apigeecompat/security_trn2_test.go`) compares the two evaluators.
+The same `"/pre/\d+"` as a PreFlow step condition correctly denies `/pre/1`. `FuzzTRN2JavaRegexFlowAgreesWithWhen` (`modules/apigeecompat/condition_eval_external_test.go`) compares the two evaluators.
 
 ## Impact
 Any flow condition using a regex escape class protects the wrong set of paths. Digit and word classes are the usual way to scope an id route, so the flow's auth, quota and other steps are skipped for exactly the requests they were written for, which then reach the upstream through a broader flow or the PostFlow fallback. Escaped dots widen public flows. Precondition: the bundle uses a backslash in a flow condition literal.

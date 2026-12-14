@@ -29,7 +29,7 @@ Apigee runs only the first Flow whose condition is true, so a broader flow place
 `emitMatcher` returns early when `!hasConstraints` (`emitter_caddyfile.go:147-149`), so the WARNING lines are never written for the match-all case.
 
 ## Reproduction
-Scratch harness `scratchpad/review-TRN/mkb.sh` and `run.sh`. Each bundle has base `/orders`. A RaiseFault 401 named `Deny` stands in for an auth policy. Bundles were transpiled with `--fragment` and run in the custom Caddy, with a backend that echoes the path.
+Scratch harness. Each bundle has base `/orders`. A RaiseFault 401 named `Deny` stands in for an auth policy. Bundles were transpiled with `--fragment` and run in the custom Caddy, with a backend that echoes the path.
 
 | Bundle | Flows (in order) | Request | Expected (Apigee) | Observed |
 |---|---|---|---|---|

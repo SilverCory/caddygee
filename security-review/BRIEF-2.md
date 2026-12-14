@@ -4,7 +4,7 @@ This brief is shared by every reviewer in the second review. Read it in full, th
 
 ## What changed since round 1
 
-Round 1 reviewed master and two open PRs and logged 86 findings. Most are fixed on the `release` branch, which also merged both PRs. The fixes added a lot of new code, so treat it as a new system:
+Round 1 reviewed master and two open PRs. Its fixes are on the `release` branch, which also merged both PRs. The fixes added a lot of new code, so treat it as a new system:
 
 - **Tenant isolation:**
   - Fragment policy: `cmd/caddygee-server/fragment_policy.go`.
@@ -57,8 +57,7 @@ Out of scope: `terraform/` and `.claude/`.
    - inconsistencies between the transpiler, the fragment policy and the runtime modules
 
 Don't log:
-- POL-08 and POL-09 (open, deliberately deferred)
-- any other round 1 finding that is still open (see the index), unless you find a new angle that changes its severity
+- round 1 findings that are known and unfixed, unless you find a new angle that changes the severity
 - The bucket is trusted: only `/deploy` and the operator's deployment pipeline write to it. Don't log issues that need direct write access to the bucket.
 
 ## How to work
@@ -71,23 +70,23 @@ The rules in BRIEF.md apply, with these changes:
 - **Integration tests:** `go test -tags integration ./integration/ -run <Name>`. They build their own binaries.
 - **Docker** is available if you need the image (`docker build -t caddygee-review2-<area> .`). Remove your images afterwards.
 
-| Area | First new ID | Emulator port |
+| Area | Next ID in the area | Emulator port |
 |---|---|---|
-| SRV | SRV-11 | 8711 |
-| AUTH | AUTH-13 | 8712 |
-| POL | POL-21 | 8713 |
-| TRN | TRN-16 | 8714 |
-| CLI | CLI-11 | 8715 |
-| SUP | SUP-10 | 8716 |
-| SYS | SYS-08 | 8717 |
+| SRV | next free SRV number | 8711 |
+| AUTH | next free AUTH number | 8712 |
+| POL | next free POL number | 8713 |
+| TRN | next free TRN number | 8714 |
+| CLI | next free CLI number | 8715 |
+| SUP | next free SUP number | 8716 |
+| SYS | next free SYS number | 8717 |
 
 ## Writing findings
 
 Write findings to `/home/cory/Documents/Workspaces/caddygee-review2/security-review/findings/`, in the structure BRIEF.md gives, with these changes:
 
 - `Affects` is `release`.
-- `Status` is `Open`.
-- Number from your area's first new ID.
+- `Status` is `Open`. The lead files each finding as a draft security advisory, not in this directory, until it is fixed.
+- Number from your area's next free ID.
 
 ## Tests for your findings
 
@@ -95,9 +94,9 @@ After the review, write a test for each of your findings, following [TESTING-BRI
 
 | Item | Rule |
 |---|---|
-| Files | `<package dir>/security_<area>2_test.go` (e.g. `modules/apigeecompat/security_pol2_test.go`), or `integration/security_<area>2_test.go` with `//go:build integration`. Only edit files named for your area |
-| Open findings | First line `securitytest.Open(t, "<ID>")` |
-| Verify | Passes (skipped) with plain `go test`; fails with `CADDYGEE_SECURITY_RUN_OPEN=1`, with a message saying what's insecure |
+| Files | Name the test file for the component under test, e.g. `ownership_test.go`, in the package's directory, or in `integration/` with `//go:build integration`. Only edit files named for your area |
+| Unfixed findings | The test does not go in the tree. Give it to the lead with the finding, to attach to its draft security advisory |
+| Verify | Run it against the code: it must fail with a message saying what's insecure. It joins the tree in the fix PR, where it must pass |
 | Fuzz targets | Add `Fuzz<Thing>` targets that hold a security invariant for your area's new code, with seeds. Name them distinctly from existing ones (`grep -rn "func Fuzz"`) |
 
 Then spend real effort trying to break your area further: fuzzing, odd inputs, and combinations across components. Log and test anything new the same way.

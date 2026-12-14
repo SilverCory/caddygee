@@ -23,7 +23,7 @@ This bypasses the SRV-02 fix. When two stored fragments claim the same path, the
 The existing test fake returns no `timeCreated`, so every fragment ties and order falls back to object name. That's why the ownership tests pass.
 
 ## Reproduction
-`TestSecurity_SRV15_RedeployCannotTakeAnotherProjectsPaths` uses `srv2GCS`, which sets `timeCreated` per generation. With `CADDYGEE_SECURITY_RUN_OPEN=1`:
+`TestSecurity_SRV15_RedeployCannotTakeAnotherProjectsPaths` uses `srv2GCS`, which sets `timeCreated` per generation. Before the fix:
 ```
 b-proj redeployed an old object with a fragment claiming /orders, which a-proj owns, and /deploy returned 200
 after a-proj redeployed and the instance synced, a-proj's /orders fragment is no longer served; b-proj owns /orders

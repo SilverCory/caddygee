@@ -110,3 +110,14 @@ func FuzzExpressionPolicyReadsOnlyRequestPlaceholders(f *testing.F) {
 		}
 	})
 }
+
+func TestSecurity_SRV13_ExpressionCannotReadEnvOrFiles(t *testing.T) {
+	h := newSrvHarness(t)
+	srv2ExpectRejected(t, h, "tenant-evil", map[string]string{
+		"ph() env oracle":           "@m {\n\tpath /evil/*\n\texpression \"ph(req, 'env.DEBUG_SIGNING_KEY').startsWith(ph(req, 'http.request.header.X-Guess'))\"\n}\nroute @m {\n\trespond hit\n}",
+		"ph() env, concatenated":    "@m {\n\tpath /evil/*\n\texpression \"ph(req, 'en' + 'v.DEBUG_SIGNING_KEY') == 'x'\"\n}\nroute @m {\n\trespond hit\n}",
+		"ph() file oracle":          "@m {\n\tpath /evil/*\n\texpression \"ph(req, 'file./etc/caddy/Caddyfile').contains(ph(req, 'http.request.header.X-Guess'))\"\n}\nroute @m {\n\trespond hit\n}",
+		"file matcher probes disk":  "@m {\n\tpath /evil/*\n\tfile /etc/passwd\n}\nroute @m {\n\trespond exists\n}",
+		"nested expression matcher": "route /evil/* {\n\t@in expression \"ph(req, 'env.HOME') != ''\"\n\trespond @in hit\n}",
+	}, "lets a matcher read environment variables or files on the gateway")
+}

@@ -34,7 +34,7 @@ Measured with `globMatch` against `"/a"` repeated N times:
 | `/**/a/**/a/**/x` | 2 KB | 0.29 s |
 | `/**/a/**/a/**/x` | 8 KB | 15 s |
 
-`TestSecurity_POL20_MatchesPathIsLinear` in `modules/apigeecompat/security_pol_test.go` fails with 1.27 s for the 16 KB case.
+`TestSecurity_POL20_MatchesPathIsLinear` in `modules/apigeecompat/condition_eval_test.go` fails with 1.27 s for the 16 KB case.
 
 ## Impact
 A handful of concurrent requests pins every CPU core of an instance, degrading all tenants. Requires a proxy condition with two or more `**`.

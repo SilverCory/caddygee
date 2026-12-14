@@ -34,7 +34,7 @@ Also:
 - The Caddyfile parser joins `when` args with spaces after the lexer has removed quotes (`conditional.go:392`), so `request.header.x = "a b"` becomes `= a b` and is evaluated as `= a` with `b` dropped. `splitParen` ignores quotes, so a literal `)` in a string breaks grouping.
 
 ## Reproduction
-Overlay test `TestPOC_Conditions` (`scratchpad/review-POL/poc_test.go`); the table rows are its output.
+Scratch condition test; the table rows are its output.
 
 ## Impact
 Any security step (VerifyAPIKey, RaiseFault, Quota) whose condition uses `&&`/`||`, symbolic operators, query parameters or case-sensitive comparison may run when it should not or be skipped when it should run. Example fail-open: a RaiseFault on `request.queryparam.admin = "true" || request.header.x-admin = "true"` never fires.

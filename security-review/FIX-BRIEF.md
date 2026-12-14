@@ -19,18 +19,18 @@ Each fixer has its own branch, cut from `release`, and its own worktree. Work on
 
 ## How to fix a finding
 
-1. **Read first.** Read the finding file in `security-review/findings/`, its tests (`grep -rn '"<ID>"' --include='*_test.go'`), and the code.
+1. **Read first.** Read the finding (the draft security advisory, or its file in `security-review/findings/`), its reproduction test, and the code.
 2. **Fix it at the root, failing closed.** Anything the gateway can't fully understand or enforce must be rejected: at transpile time, at deploy time, or by refusing the request. It must never be skipped, matched broadly, or treated as true.
-3. **Unskip its tests.** Remove the finding's `securitytest.Open` calls, including attack-table rows marked `open: "<ID>"`, and make the tests pass. If a test asserts something the right fix doesn't do, change the test and explain why in your report. Never weaken a test to make it pass.
+3. **Add its tests.** Add the finding's reproduction test to the tree and make it pass. If a test asserts something the right fix doesn't do, change the test and explain why in your report. Never weaken a test to make it pass.
 4. **Add tests** for any case the existing tests miss, including tests that legitimate input still works.
-5. **Update the finding's Status row** to `| Status | Fixed on release (<one-line summary>) |`.
+5. **Publish the finding.** Add its file to `security-review/findings/` with `| Status | Fixed on release (<one-line summary>) |`, and run `security-review/index.sh`.
 6. **Update the docs** (`docs/`, `README.md`) for any behaviour change, following the Documentation Standard in the user's CLAUDE.md: tables for structured data, short sentences, no headings deeper than `###`.
 7. **Run, before every commit:**
    - `gofmt -l` on the files you changed
    - `go vet ./...` and `go vet -tags integration ./integration/`
    - `go test -race -count=1 ./...` with `FIRESTORE_EMULATOR_HOST` set
    - `go test -tags integration -count=1 ./integration/`
-   - `go test ./internal/securitytest/`, which fails if a fixed finding still skips its tests
+   - `go test ./internal/securitytest/`, which fails if any file names a finding with no file in `security-review/findings/`
 
    Everything must pass. Existing behaviour that tests rely on can change only when the finding requires it. Say so in your report.
 

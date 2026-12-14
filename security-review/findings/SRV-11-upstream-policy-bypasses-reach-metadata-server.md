@@ -29,7 +29,7 @@ The SRV-01 fix limits where `reverse_proxy` may connect by checking `upstreams[]
 `header_up -X-Forwarded-For` and `header_up Metadata-Flavor Google` pass the policy, so the request meets the metadata server's requirements.
 
 ## Reproduction
-A scratch test (`security_srv2_test.go` during the review) deployed fragments through `handleDeploy`, ran the merged Caddyfile with the real Caddy binary, and sent requests. An `httptest` server on 127.0.0.1 stood in for the metadata server and the deploy server:
+A scratch test during the review deployed fragments through `handleDeploy`, ran the merged Caddyfile with the real Caddy binary, and sent requests. An `httptest` server on 127.0.0.1 stood in for the metadata server and the deploy server:
 
 ```
 deploy mm-evil/tcp -> 200   route /tcp/* { reverse_proxy tcp/127.0.0.1:<port> { header_up -X-Forwarded-For; header_up Metadata-Flavor Google } }
