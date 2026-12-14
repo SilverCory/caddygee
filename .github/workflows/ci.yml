@@ -116,6 +116,7 @@ jobs:
           # Round 2.
           - { pkg: ./cmd/caddygee-server, target: FuzzSecurity_SRV2_ClaimCoversCaddyPathMatch }
           - { pkg: ./cmd/caddygee-server, target: FuzzSecurity_SRV2_UpstreamCheckRejectsInternalDial }
+          - { pkg: ./cmd/caddygee-server, target: FuzzExpressionPolicyReadsOnlyRequestPlaceholders }
           - { pkg: ./cmd/caddygee-server, target: FuzzSYS2PlanServesDisjointClaims }
           - { pkg: ./cmd/caddygee-server, target: FuzzSYS2OwnerHandlesAreMutuallyExclusive }
           - { pkg: ./internal/apikeys, target: FuzzSyncOwnerIsolation }

@@ -165,6 +165,9 @@ func checkFragmentConfig(fragmentJSON, baselineJSON []byte, up upstreamPolicy) (
 			return fragmentClaims{}, err
 		}
 		claims.paths = append(claims.paths, c...)
+		if err := checkRouteMatchers(i, route); err != nil {
+			return fragmentClaims{}, err
+		}
 		if err := checkHandlers(route, up); err != nil {
 			return fragmentClaims{}, err
 		}

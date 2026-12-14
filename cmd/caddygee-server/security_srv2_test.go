@@ -188,7 +188,6 @@ func TestSecurity_SRV12_GlobPathCannotClaimAnotherTenantsPath(t *testing.T) {
 // ─── SRV-13: CEL expressions read the gateway's environment and files ───────
 
 func TestSecurity_SRV13_ExpressionCannotReadEnvOrFiles(t *testing.T) {
-	securitytest.Open(t, "SRV-13")
 	h := newSrvHarness(t)
 	srv2ExpectRejected(t, h, "tenant-evil", map[string]string{
 		"ph() env oracle":           "@m {\n\tpath /evil/*\n\texpression \"ph(req, 'env.DEBUG_SIGNING_KEY').startsWith(ph(req, 'http.request.header.X-Guess'))\"\n}\nroute @m {\n\trespond hit\n}",
