@@ -243,5 +243,5 @@ caddygee-cli transpile --input ./apiproxy --cloud-run --output Caddyfile
 caddygee-cli merge --input ./fragments-dir --cloud-run --output Caddyfile
 
 # Validate a Caddyfile without starting the server
-caddy adapt --config Caddyfile --adapter caddyfile --validate
+caddy adapt --config Caddyfile --adapter caddygee --validate
 ```

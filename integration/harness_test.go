@@ -486,7 +486,7 @@ func startGatewayWithOpts(t *testing.T, envName string, extraEnv []string) *gate
 	}
 
 	// Start caddy with the generated Caddyfile.
-	caddyCmd := exec.Command(caddyBin, "run", "--config", caddyfilePath, "--adapter", "caddyfile")
+	caddyCmd := exec.Command(caddyBin, "run", "--config", caddyfilePath, "--adapter", "caddygee")
 	caddyCmd.Env = append(env, "CADDYFILE_PATH="+caddyfilePath)
 	caddyCmd.Dir = workDir
 	caddyLog := newTestLog(t, "[caddy] ")

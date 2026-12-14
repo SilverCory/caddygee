@@ -69,7 +69,7 @@ caddygee-cli merge \
   --output Caddyfile
 
 # Validate the result
-caddy adapt --config Caddyfile --adapter caddyfile > /dev/null
+caddy adapt --config Caddyfile --adapter caddygee > /dev/null
 ```
 
 ### Run locally
@@ -85,7 +85,7 @@ for svc in services/*/proxy/apiproxy; do
 done
 caddygee-cli merge --input /tmp/frags --cloud-run --output /tmp/Caddyfile
 
-./caddy run --config /tmp/Caddyfile --adapter caddyfile
+./caddy run --config /tmp/Caddyfile --adapter caddygee
 ```
 
 ### Test

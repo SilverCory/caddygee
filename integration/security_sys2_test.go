@@ -152,7 +152,7 @@ type sys2TenantAttack struct {
 
 var sys2TenantAttacks = []sys2TenantAttack{
 	{
-		name: "upstream name resolved by the tenant's own DNS server reaches the admin API", open: "SRV-11",
+		name: "upstream name resolved by the tenant's own DNS server reaches the admin API",
 		fragment: func(e *sys2Env) string {
 			return fmt.Sprintf("\troute /evil/dns/* {\n\t\turi strip_prefix /evil/dns\n\t\treverse_proxy gateway-admin.attacker.invalid:%s {\n\t\t\theader_up Host localhost:%s\n\t\t\ttransport http {\n\t\t\t\tresolvers %s\n\t\t\t}\n\t\t}\n\t}\n", e.gw.adminPort, e.gw.adminPort, e.dns)
 		},
@@ -163,7 +163,7 @@ var sys2TenantAttacks = []sys2TenantAttack{
 		},
 	},
 	{
-		name: "expression matcher reads DEBUG_SIGNING_KEY through ph()", open: "SRV-13",
+		name: "expression matcher reads DEBUG_SIGNING_KEY through ph()",
 		fragment: func(*sys2Env) string {
 			return "\t@leak {\n\t\tpath /evil/env\n\t\texpression `ph(req, \"env.DEBUG_SIGNING_KEY\").startsWith(ph(req, \"http.request.uri.query.q\"))`\n\t}\n" +
 				"\troute @leak {\n\t\trespond \"yes\"\n\t}\n\troute /evil/* {\n\t\trespond \"no\"\n\t}\n"
@@ -175,7 +175,7 @@ var sys2TenantAttacks = []sys2TenantAttack{
 		},
 	},
 	{
-		name: "expression matcher reads another tenant's fragment from the merged Caddyfile", open: "SRV-13",
+		name: "expression matcher reads another tenant's fragment from the merged Caddyfile",
 		fragment: func(*sys2Env) string {
 			return "\t@leak {\n\t\tpath /evil/file\n\t\texpression `ph(req, \"file.Caddyfile\").contains(\"X-Backend-Token \" + ph(req, \"http.request.uri.query.q\"))`\n\t}\n" +
 				"\troute @leak {\n\t\trespond \"yes\"\n\t}\n\troute /evil/* {\n\t\trespond \"no\"\n\t}\n"

@@ -9,7 +9,7 @@
 | Affects | release |
 | Attacker | tenant with deploy rights |
 | CWE | CWE-200 Exposure of Sensitive Information to an Unauthorized Actor |
-| Status | Open |
+| Status | Fixed on release (matchers allowlisted; CEL expressions parsed and limited to transpiler forms with literal, allowlisted request placeholders) |
 
 ## Summary
 This bypasses the SRV-01 and SRV-04 fixes. The policy blocks `{env.` and `{file.` by searching for those strings and checks only handlers, not matchers. Caddy's `expression` matcher can call `ph(req, "env.NAME")` and `ph(req, "file./path")` directly, and CEL can build the name (`'en' + 'v.X'`). Comparing the value with a request header turns one route into an oracle that reads any environment variable or readable file, a prefix at a time.

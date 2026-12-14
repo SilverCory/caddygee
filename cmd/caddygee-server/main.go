@@ -575,15 +575,15 @@ func extractProjectFromEmail(email string) string {
 }
 
 // validateFragment wraps the fragment in a minimal server block and runs
-// `caddy adapt --adapter caddyfile --validate` to check syntax and provisioning.
+// `caddy adapt --adapter caddygee --validate` to check syntax and provisioning.
 func (s *deployServer) validateFragment(fragment, listenAddr string) error {
 	wrapped := fmt.Sprintf("%s {\n%s\n}\n", listenAddr, fragment)
 	return s.validateCaddyfile(wrapped)
 }
 
-// validateCaddyfile runs `caddy adapt --adapter caddyfile --validate` on content.
+// validateCaddyfile runs `caddy adapt --adapter caddygee --validate` on content.
 func (s *deployServer) validateCaddyfile(content string) error {
-	cmd := exec.Command(s.caddy(), "adapt", "--config", "-", "--adapter", "caddyfile", "--validate")
+	cmd := exec.Command(s.caddy(), "adapt", "--config", "-", "--adapter", "caddygee", "--validate")
 	cmd.Stdin = strings.NewReader(content)
 	out, err := cmd.CombinedOutput()
 	if err != nil {
@@ -713,7 +713,7 @@ func (s *deployServer) writeFallbackCaddyfile() {
 // Caddy auto-rolls back if the config is rejected.
 func (s *deployServer) caddyLoad(caddyfile string) error {
 	// Convert Caddyfile to JSON first via caddy adapt.
-	cmd := exec.Command(s.caddy(), "adapt", "--config", "-", "--adapter", "caddyfile")
+	cmd := exec.Command(s.caddy(), "adapt", "--config", "-", "--adapter", "caddygee")
 	cmd.Stdin = strings.NewReader(caddyfile)
 	jsonBytes, err := cmd.Output()
 	if err != nil {
