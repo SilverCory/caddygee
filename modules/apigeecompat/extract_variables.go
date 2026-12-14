@@ -10,6 +10,8 @@ import (
 	"github.com/caddyserver/caddy/v2/caddyconfig/httpcaddyfile"
 	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
 	"go.uber.org/zap"
+
+	"caddygee/internal/condition"
 )
 
 func init() {
@@ -35,11 +37,22 @@ type ExtractVariables struct {
 	// e.g. ["/passkit/v1/passes/*/{serialnumber}"].
 	PathPatterns []string `json:"path_patterns,omitempty"`
 
+	// VariablePatterns extract from a named variable: a request variable such
+	// as request.header.x or proxy.pathsuffix, or a flow variable set by an
+	// earlier policy, such as calloutResponse.content.
+	VariablePatterns []VariablePattern `json:"variable_patterns,omitempty"`
+
 	// IgnoreUnresolved controls whether the handler returns an error when no
 	// pattern matches. When true (default), unmatched patterns are silently skipped.
 	IgnoreUnresolved bool `json:"ignore_unresolved,omitempty"`
 
 	logger *zap.Logger
+}
+
+// VariablePattern is one <Variable name> extraction.
+type VariablePattern struct {
+	Variable string `json:"variable"`
+	Pattern  string `json:"pattern"`
 }
 
 // CaddyModule returns the Caddy module metadata.
@@ -53,6 +66,11 @@ func (ExtractVariables) CaddyModule() caddy.ModuleInfo {
 // Provision sets up logging.
 func (ev *ExtractVariables) Provision(ctx caddy.Context) error {
 	ev.logger = ctx.Logger()
+	for _, vp := range ev.VariablePatterns {
+		if err := condition.CheckExtractSource(vp.Variable); err != nil {
+			return fmt.Errorf("extract_vars: variable_pattern: %w", err)
+		}
+	}
 	return nil
 }
 
@@ -75,6 +93,22 @@ func (ev *ExtractVariables) ServeHTTP(w http.ResponseWriter, r *http.Request, ne
 			fs.Set(key, extracted)
 			debugLog(r, ev.logger, "extract_vars: extracted header var",
 				zap.String("header", headerName),
+				zap.String("var", key),
+				zap.String("value", extracted),
+			)
+		}
+	}
+
+	for _, vp := range ev.VariablePatterns {
+		val := resolveVar(vp.Variable, r, fs)
+		if val == "" {
+			continue
+		}
+		for name, extracted := range matchPattern(vp.Pattern, val) {
+			key := ev.varKey(name)
+			fs.Set(key, extracted)
+			debugLog(r, ev.logger, "extract_vars: extracted variable",
+				zap.String("source", vp.Variable),
 				zap.String("var", key),
 				zap.String("value", extracted),
 			)
@@ -211,6 +245,12 @@ func parseExtractVariablesCaddyfile(h httpcaddyfile.Helper) (caddyhttp.Middlewar
 					return nil, h.ArgErr()
 				}
 				ev.PathPatterns = append(ev.PathPatterns, h.Val())
+			case "variable_pattern":
+				args := h.RemainingArgs()
+				if len(args) != 2 {
+					return nil, h.ArgErr()
+				}
+				ev.VariablePatterns = append(ev.VariablePatterns, VariablePattern{Variable: args[0], Pattern: args[1]})
 			case "ignore_unresolved":
 				ev.IgnoreUnresolved = true
 			default:

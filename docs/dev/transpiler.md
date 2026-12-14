@@ -167,6 +167,7 @@ String literals are read by `condition.ScanLiteral`, which the `when` evaluator 
 | Two policy files with the same `name` | Parse error | None |
 | `Javascript` whose resource can't be read | Error | None |
 | Flow condition not translatable exactly | Error showing the condition | None |
+| `ExtractVariables` reading anything but request headers or a readable variable: `<Source>` other than `request`/`message`, `<URIPath>`, `<QueryParam>`, payloads, `<Variable name="response.*">` (see [ExtractVariables transpilation](../policies.md#extractvariables-transpilation)) | Error naming the policy | None |
 | Target flow condition that doesn't parse | Error naming the target endpoint and flow | None |
 | Non-`AssignMessage` step in a response flow (the gateway can only change the response with `assign_message`) | Error naming the policy | None |
 | `AssignMessage` whose `AssignTo type` differs from the phase it runs in | Error naming the policy | None |

@@ -712,7 +712,10 @@ func mapPolicyToHandler(pol apigee.Policy, bundle *apigee.Bundle, phase string) 
 			Config:     raw,
 		}, nil
 	case "ExtractVariables":
-		cfg := buildExtractVariablesConfig(pol)
+		cfg, err := buildExtractVariablesConfig(pol)
+		if err != nil {
+			return nil, err
+		}
 		raw, _ := json.Marshal(cfg)
 		return PolicyHandler{
 			Module:     "http.handlers.extract_vars",
@@ -939,26 +942,74 @@ type extractVariablesConfig struct {
 	Prefix           string            `json:"prefix,omitempty"`
 	HeaderPatterns   map[string]string `json:"header_patterns,omitempty"`
 	PathPatterns     []string          `json:"path_patterns,omitempty"`
+	VariablePatterns []variablePattern `json:"variable_patterns,omitempty"`
 	IgnoreUnresolved bool              `json:"ignore_unresolved,omitempty"`
 }
 
-func buildExtractVariablesConfig(pol apigee.Policy) extractVariablesConfig {
+type variablePattern struct {
+	Variable string `json:"variable"`
+	Pattern  string `json:"pattern"`
+}
+
+// buildExtractVariablesConfig maps an ExtractVariables policy. extract_vars
+// reads request headers and flow variables only, so any other source fails
+// the transpile rather than being read from the client's request.
+func buildExtractVariablesConfig(pol apigee.Policy) (extractVariablesConfig, error) {
 	ev := pol.ExtractVariables
 	cfg := extractVariablesConfig{
 		Prefix:           ev.VariablePrefix,
 		IgnoreUnresolved: ev.IgnoreUnresolvedVariables,
 	}
+	fail := func(format string, a ...any) (extractVariablesConfig, error) {
+		return extractVariablesConfig{}, fmt.Errorf(format, a...)
+	}
+	for _, o := range ev.Other {
+		return fail("<%s> is not supported by the gateway: extract_vars reads only <Header> and <Variable>", o.XMLName.Local)
+	}
+	if len(ev.Source) > 1 {
+		return fail("has more than one <Source>")
+	}
+	for _, s := range ev.Source {
+		for _, a := range s.Attrs {
+			if a.Name.Local != "clearPayload" || strings.TrimSpace(a.Value) != "false" {
+				return fail("<Source %s=%q> is not supported", a.Name.Local, a.Value)
+			}
+		}
+		if len(s.Children) > 0 || s.Ref != "" {
+			return fail("<Source> must name a message as text")
+		}
+		// The gateway runs ExtractVariables only in request flows, where
+		// message is the request.
+		switch src := strings.TrimSpace(s.Text); src {
+		case "", "request", "message":
+		default:
+			return fail("<Source>%s</Source> is not supported: the gateway can only extract from the request; use <Variable name> to read a flow variable such as %s.content", src, src)
+		}
+	}
 	for _, h := range ev.Headers {
+		if len(h.Patterns) != 1 {
+			return fail("<Header name=%q> needs exactly one <Pattern>", h.Name)
+		}
+		name := strings.ToLower(strings.TrimSpace(h.Name))
+		if _, dup := cfg.HeaderPatterns[name]; dup {
+			return fail("<Header name=%q> appears more than once", h.Name)
+		}
 		if cfg.HeaderPatterns == nil {
 			cfg.HeaderPatterns = make(map[string]string)
 		}
-		cfg.HeaderPatterns[strings.ToLower(h.Name)] = h.Pattern.Value
+		cfg.HeaderPatterns[name] = h.Patterns[0].Value
 	}
 	for _, v := range ev.Variables {
-		_ = v.Name // the variable name is the source (e.g. "proxy.pathsuffix")
-		cfg.PathPatterns = append(cfg.PathPatterns, v.Pattern.Value)
+		if len(v.Patterns) != 1 {
+			return fail("<Variable name=%q> needs exactly one <Pattern>", v.Name)
+		}
+		name := strings.TrimSpace(v.Name)
+		if err := condition.CheckExtractSource(name); err != nil {
+			return fail("<Variable name=%q>: %v", v.Name, err)
+		}
+		cfg.VariablePatterns = append(cfg.VariablePatterns, variablePattern{Variable: name, Pattern: v.Patterns[0].Value})
 	}
-	return cfg
+	return cfg, nil
 }
 
 // quotaConfig is the JSON shape consumed by quota.

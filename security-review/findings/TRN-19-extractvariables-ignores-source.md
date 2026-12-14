@@ -9,7 +9,7 @@
 | Affects | release |
 | Attacker | unauthenticated internet client |
 | CWE | CWE-807 Reliance on Untrusted Inputs in a Security Decision |
-| Status | Open |
+| Status | Fixed on release (`<Source>` other than request/message, unmodelled sources and unreadable `<Variable name>` fail the transpile; `<Variable name>` reads that variable via `variable_pattern`) |
 
 ## Summary
 The parser keeps only `<VariablePrefix>`, `<IgnoreUnresolvedVariables>`, `<Header>` and top-level `<Variable>`. `<Source>` is dropped, so a policy that extracts from a ServiceCallout response (`<Source>calloutResponse</Source>`) reads the client's request headers instead. `<Variable name="...">` names the variable to extract from, but the name is ignored (`_ = v.Name`) and the pattern runs on the request path. Values the bundle treats as coming from a trusted service or a verified token are therefore chosen by the client, and checks on them pass.

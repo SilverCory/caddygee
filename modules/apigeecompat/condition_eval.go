@@ -376,7 +376,7 @@ func (p *condParser) parseComparison() (condNode, error) {
 		return nil, fmt.Errorf("expected a variable name, found %q", t.text)
 	}
 	name := t.text
-	if err := checkVariableName(name); err != nil {
+	if err := condition.CheckRequestVariable(name); err != nil {
 		return nil, err
 	}
 	p.pos++
@@ -444,25 +444,6 @@ func (p *condParser) parseComparison() (condNode, error) {
 		n.match = re.MatchString
 	}
 	return n, nil
-}
-
-// checkVariableName rejects request variables the evaluator can't resolve, so
-// a condition on them fails closed instead of comparing against "".
-func checkVariableName(name string) error {
-	lower := strings.ToLower(name)
-	if !strings.HasPrefix(lower, "request.") {
-		return nil
-	}
-	switch lower {
-	case "request.verb", "request.path", "request.uri", "request.querystring", "request.url.path":
-		return nil
-	}
-	for _, pfx := range []string{"request.header.", "request.queryparam."} {
-		if strings.HasPrefix(lower, pfx) && len(lower) > len(pfx) {
-			return nil
-		}
-	}
-	return fmt.Errorf("unsupported variable %q", name)
 }
 
 // The matchers below use the greedy wildcard algorithm, which backtracks only
