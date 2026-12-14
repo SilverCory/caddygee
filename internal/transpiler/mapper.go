@@ -57,6 +57,9 @@ type Options struct {
 	// the bundle author has chosen to drop. Security policy types can't be
 	// skipped.
 	SkipPolicies []string
+	// Starting makes /health answer 503, for the config an instance serves
+	// before its fragments are checked, so readiness checks wait for the full one.
+	Starting bool
 }
 
 // CaddyConfig is the top-level internal model for a Caddy configuration.

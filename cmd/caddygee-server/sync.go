@@ -58,16 +58,23 @@ func (s *deployServer) runSync(ctx context.Context, interval time.Duration) {
 // syncOnce reloads Caddy if the bucket's fragments differ from what this
 // instance last loaded. Listing is one API call; fragments are only
 // downloaded when an object was added, removed or rewritten.
+//
+// The listing, reads and checks run without s.mu, so /deploy isn't blocked
+// meanwhile. The result is loaded only if nothing was loaded into Caddy since
+// the sync began (loadGen): otherwise it may predate a deploy this instance
+// just served, and the next sync starts again from the bucket as it is then.
 func (s *deployServer) syncOnce(ctx context.Context) error {
+	// Read before listing: a deploy stores its fragment while holding s.mu, so
+	// one that loaded Caddy before this point is in the listing.
 	s.mu.Lock()
-	defer s.mu.Unlock()
-
+	current, gen := s.loadedFingerprint, s.loadGen
+	s.mu.Unlock()
 	attrs, err := s.listFragmentAttrs(ctx)
 	if err != nil {
 		return err
 	}
 	fp := fingerprintOf(attrs)
-	if fp == s.loadedFingerprint {
+	if fp == current {
 		return nil
 	}
 
@@ -81,10 +88,17 @@ func (s *deployServer) syncOnce(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loadGen != gen {
+		return nil
+	}
 	if hashOf(merged) != s.loadedHash {
 		if err := s.caddyLoad(merged); err != nil {
 			return err
 		}
+		s.loadGen++
 		if err := os.WriteFile(s.caddyfilePath, []byte(merged), 0o644); err != nil {
 			log.Printf("WARNING: could not update Caddyfile on disk: %v", err)
 		}

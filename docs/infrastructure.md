@@ -90,8 +90,33 @@ Caddy accepts a request that carries both `Content-Length` and `Transfer-Encodin
 | `CADDYGEE_PATH_OWNERS` | First project to use a prefix or audience owns it | Path prefixes and ID token audiences assigned to projects, as `project=/prefix,project=https://service-url`. Only the assigned project can route an assigned prefix (or anything under it) or have the gateway mint tokens for an assigned audience. Set it for the prefixes and services that matter, so no other project can claim them first |
 | `CADDYGEE_ADMIN_CALLERS` | Nobody | Operators who may manage any project's developers, apps and products through the admin API, and issue debug tokens. Service accounts in `CADDYGEE_ALLOWED_CALLERS` may manage only their own project's |
 | `CONFIG_SYNC_INTERVAL` | `30s` | How often each instance checks the bucket and reloads if fragments changed. `/deploy` reloads only the instance that serves it; this is how the rest catch up. `0` disables it |
+| `COLD_START_TIMEOUT` | `20s` | How long a new instance checks the stored fragments before it starts Caddy without them. See [Cold start](#cold-start) |
 
 > `PORT` is injected automatically by Cloud Run and must not be set manually.
+
+## Cold start
+
+A new instance checks every stored fragment against the fragment policy and path ownership, a few at a time, then starts Caddy with the ones that pass. Caddy never serves a fragment that hasn't been checked.
+
+| Checks finish | Caddy starts with | `/health` | Tenant routes | `/deploy` |
+|---|---|---|---|---|
+| Within `COLD_START_TIMEOUT` | Every fragment that passed | `200` | Served | Served |
+| Later | The starting config, then every fragment that passed once they're checked | `503` until loaded, then `200` | `503 starting` with `Retry-After: 5` until loaded | Served |
+
+The server logs `checking the stored fragments is taking longer than COLD_START_TIMEOUT` when an instance starts on the starting config, and `cold start: loaded the checked fragments` when it switches. Cloud Run's default startup probe only checks that port 8080 accepts connections, so it sends requests to an instance still on the starting config. To keep requests away until the fragments are loaded, configure an HTTP startup probe on `/health`.
+
+`entrypoint.sh` waits for the Caddyfile for as long as caddygee-server runs, and exits if the server exits first.
+
+A sync lists, reads and checks fragments without blocking `/deploy` on the instance. It loads the result only if no deploy reloaded Caddy meanwhile; otherwise the next sync starts again from the bucket.
+
+### Work limits
+
+| Limit | Value | Why |
+|---|---|---|
+| `caddy adapt` and `caddy validate` processes at once, per instance | 4 | Deploys, syncs and cold start share them, so a burst of deploys can't exhaust a small instance's memory |
+| Time for one `caddy` run | 30 s | A run that times out or is killed gives no verdict. The deploy fails with `500`, and a sync or cold start keeps the current config and retries, rather than dropping the fragment and freeing its paths |
+| Validations to find fragments that stop the merged config loading | About 2 × log2(fragments) per broken fragment | The server halves the set instead of adding fragments one at a time, and reuses the result until the served fragments change |
+| Fragment size | 1 MiB, 20,000 tokens, 200 top-level routes, 100 upstreams | See [Fragment policy](deploying-a-proxy.md#fragment-policy). Stored fragments over the limits are left out, like any other fragment the policy rejects |
 
 ## Terraform
 

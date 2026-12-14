@@ -130,7 +130,8 @@ func TestUpstreamPolicyManyHostnamesNoDNS(t *testing.T) {
 	srv2BlackholeDNS(t)
 	s := &deployServer{caddyBin: caddyBin, listenAddr: ":8080"}
 	var b strings.Builder
-	for i := 0; i < 300; i++ {
+	// maxFragmentUpstreams hostnames, the most a fragment may name.
+	for i := 0; i < maxFragmentUpstreams/2; i++ {
 		fmt.Fprintf(&b, "route /slow%d/* {\n\treverse_proxy https://h%d.slow.attacker.example\n\tservice_callout {\n\t\ttarget_url https://c%d.slow.attacker.example/\n\t\tresponse_var r\n\t}\n}\n", i, i, i)
 	}
 	start := time.Now()
@@ -138,6 +139,6 @@ func TestUpstreamPolicyManyHostnamesNoDNS(t *testing.T) {
 		t.Fatalf("fragment refused: %v", err)
 	}
 	if d := time.Since(start); d > 10*time.Second {
-		t.Errorf("checking 600 upstream hostnames took %s against an unresponsive DNS server", d.Round(time.Second))
+		t.Errorf("checking %d upstream hostnames took %s against an unresponsive DNS server", maxFragmentUpstreams, d.Round(time.Second))
 	}
 }

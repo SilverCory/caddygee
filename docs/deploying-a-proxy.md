@@ -119,6 +119,7 @@ Every tenant's fragment is merged into the gateway's single site block, so the s
 | The `http` transport may set only `tls`, `tls_server_name` (no placeholders), `tls_timeout`, `dial_timeout`, `dial_fallback_delay`, `response_header_timeout`, `expect_continue_timeout`, `keepalive*`, `compression`, `max_conns_per_host`, `versions 1.1 2`, `max_response_header`, `read_buffer` and `write_buffer` | `resolvers`, `network_proxy`, `forward_proxy_url`, `local_address` and `proxy_protocol` choose another address. `tls_insecure_skip_verify` and client certificates weaken TLS or read files |
 | `js_callout` can't set `lib_dir` | It reads files from the gateway |
 | `verify_google_idtoken` can't set `forward_token` | The caller's token has the gateway's audience, so the upstream could replay it against `/deploy` or other proxies |
+| At most 1 MiB, 20,000 tokens, 200 top-level routes and 100 upstreams (`reverse_proxy` upstreams, `service_callout` targets and `verify_jwt` JWKS URLs) | Every instance checks every stored fragment at cold start and on each sync, so one fragment's size sets how long that takes for every tenant. Split a larger proxy into several fragments |
 
 Stored fragments are checked again on every instance at cold start and on each sync. One that fails is left out of the running config, and the server logs a warning naming it.
 

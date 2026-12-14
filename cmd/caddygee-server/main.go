@@ -26,6 +26,7 @@
 //	DEBUG_SIGNING_KEY   HMAC signing key for debug token issuance/verification (optional)
 //	CADDYGEE_ALLOWED_CALLERS Comma- or space-separated service account emails allowed to call /deploy (required; unset = nobody)
 //	CONFIG_SYNC_INTERVAL How often each instance checks GCS for fragment changes (default: 30s, 0 disables)
+//	COLD_START_TIMEOUT  How long cold start checks fragments before starting Caddy without tenant routes (default: 20s)
 //	DEBUG_ALLOWED_EMAIL If set, only this OIDC email may call /debug-token endpoints (optional)
 //
 // API key management endpoints (/developers, /apps, /products) require Firestore
@@ -42,7 +43,6 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -161,13 +161,12 @@ func main() {
 			srv.writeFallbackCaddyfile()
 		} else {
 			srv.gcs = gcs
-			// Cold start: fetch fragments from GCS and write initial Caddyfile.
-			if err := srv.buildAndWriteCaddyfile(ctx); err != nil {
-				log.Printf("WARNING: cold-start merge failed: %v", err)
-				srv.writeFallbackCaddyfile()
-			}
+			ready := srv.coldStart(ctx, coldStartTimeout())
 			if interval := syncInterval(); interval > 0 {
-				go srv.runSync(ctx, interval)
+				go func() {
+					<-ready
+					srv.runSync(ctx, interval)
+				}()
 			} else {
 				log.Printf("WARNING: CONFIG_SYNC_INTERVAL=0 — only the instance that serves a /deploy will reload")
 			}
@@ -221,12 +220,20 @@ type deployServer struct {
 	mu                sync.Mutex      // serialises deploys and syncs
 	loadedFingerprint string          // fingerprintOf the bucket when Caddy was last loaded; guarded by mu
 	loadedHash        string          // hashOf the Caddyfile Caddy is running; guarded by mu
+	loadGen           uint64          // counts loads into Caddy, so a sync can tell one happened while it worked; guarded by mu
 	allowedCallers    map[string]bool // CADDYGEE_ALLOWED_CALLERS; empty = nobody
 	adminCallers      map[string]bool // CADDYGEE_ADMIN_CALLERS: operators allowed to manage any project's API keys
 	policyMu          sync.Mutex
 	policyCache       map[string]policyResult // checkFragment results by fragment hash; guarded by policyMu
 	pathOwners        []pathOwner             // CADDYGEE_PATH_OWNERS
 	upstreams         upstreamPolicy
+
+	baselineMu sync.Mutex
+	baseline   []byte // baselineJSON, once adapted
+
+	loadableMu      sync.Mutex
+	loadableKeyHash string         // the served fragments mergeLoadable last decided on
+	loadableLast    loadableResult // and what it decided
 
 	// Debug token issuance.
 	debugSigningKey   []byte            // from DEBUG_SIGNING_KEY; nil = endpoint disabled
@@ -377,6 +384,7 @@ func (s *deployServer) handleDeploy(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "caddy reload failed", http.StatusServiceUnavailable)
 		return
 	}
+	s.loadGen++
 
 	// --- Persist to GCS only after successful reload ---
 	// Other instances only see the change through GCS, so a failed write is a
@@ -583,11 +591,11 @@ func (s *deployServer) validateFragment(fragment, listenAddr string) error {
 
 // validateCaddyfile runs `caddy adapt --adapter caddygee --validate` on content.
 func (s *deployServer) validateCaddyfile(content string) error {
-	cmd := exec.Command(s.caddy(), "adapt", "--config", "-", "--adapter", "caddygee", "--validate")
-	cmd.Stdin = strings.NewReader(content)
-	out, err := cmd.CombinedOutput()
+	ctx, cancel := context.WithTimeout(context.Background(), caddyTimeout)
+	defer cancel()
+	out, errOut, err := runCaddy(ctx, s.caddy(), content, "adapt", "--config", "-", "--adapter", "caddygee", "--validate")
 	if err != nil {
-		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)+string(errOut)))
 	}
 	return nil
 }
@@ -606,6 +614,15 @@ func (s *deployServer) buildMergedCaddyfile(ctx context.Context, objName string,
 		return "", nil, fmt.Errorf("reading GCS fragments: %w", err)
 	}
 	stored := storedFragments(attrs, fragments)
+	// Checked concurrently up front, so claimTimes and planFragments find them cached.
+	contents := make([]string, 0, len(stored)+1)
+	for _, f := range stored {
+		contents = append(contents, f.content)
+	}
+	if newFragment != nil {
+		contents = append(contents, *newFragment)
+	}
+	s.checkFragments(contents)
 	var updated []storedFragment
 	found := false
 	for _, f := range stored {
@@ -657,37 +674,57 @@ var (
 	errNotLoadable      = errors.New("fragment can't be loaded with the deployed config")
 )
 
-// buildAndWriteCaddyfile fetches all fragments from GCS, merges, and writes to
-// disk. An empty bucket still yields a config with the /deploy route, so the
-// first fragment can be deployed.
-func (s *deployServer) buildAndWriteCaddyfile(ctx context.Context) error {
+// buildCaddyfile reads every stored fragment and returns the merged
+// Caddyfile and the fingerprint of the objects it was built from. An empty
+// bucket still yields a config with the /deploy route, so the first fragment
+// can be deployed.
+func (s *deployServer) buildCaddyfile(ctx context.Context) (merged, fp string, n int, err error) {
 	attrs, err := s.listFragmentAttrs(ctx)
 	if err != nil {
-		return fmt.Errorf("listing GCS fragments: %w", err)
+		return "", "", 0, fmt.Errorf("listing GCS fragments: %w", err)
 	}
 	fragments, err := s.readFragments(ctx, attrs)
 	if err != nil {
-		return fmt.Errorf("reading GCS fragments: %w", err)
+		return "", "", 0, fmt.Errorf("reading GCS fragments: %w", err)
 	}
 	plan := s.planFragments(storedFragments(attrs, fragments))
-	merged, err := s.mergeLoadable(&plan)
+	merged, err = s.mergeLoadable(&plan)
 	plan.logRejected(log.Printf)
+	if err != nil {
+		return "", "", 0, err
+	}
+	return merged, fingerprintOf(attrs), len(fragments), nil
+}
+
+// buildAndWriteCaddyfile builds the Caddyfile from the bucket and writes it
+// for Caddy to start with.
+func (s *deployServer) buildAndWriteCaddyfile(ctx context.Context) error {
+	merged, fp, n, err := s.buildCaddyfile(ctx)
 	if err != nil {
 		return err
 	}
-
-	if err := os.MkdirAll(filepath.Dir(s.caddyfilePath), 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(s.caddyfilePath, []byte(merged), 0o644); err != nil {
+	if err := s.writeCaddyfile(merged); err != nil {
 		return err
 	}
 	s.mu.Lock()
-	s.loadedFingerprint = fingerprintOf(attrs)
+	s.loadedFingerprint = fp
 	s.loadedHash = hashOf(merged)
 	s.mu.Unlock()
-	log.Printf("cold start: merged %d fragment(s)", len(fragments))
+	log.Printf("cold start: merged %d fragment(s)", n)
 	return nil
+}
+
+// writeCaddyfile replaces the file by renaming, since entrypoint.sh starts
+// Caddy as soon as the file exists.
+func (s *deployServer) writeCaddyfile(content string) error {
+	if err := os.MkdirAll(filepath.Dir(s.caddyfilePath), 0o755); err != nil {
+		return err
+	}
+	tmp := s.caddyfilePath + ".tmp"
+	if err := os.WriteFile(tmp, []byte(content), 0o644); err != nil {
+		return err
+	}
+	return os.Rename(tmp, s.caddyfilePath)
 }
 
 func (s *deployServer) writeFallbackCaddyfile() {
@@ -705,22 +742,18 @@ func (s *deployServer) writeFallbackCaddyfile() {
 	}
 }
 `, s.listenAddr)
-	_ = os.MkdirAll(filepath.Dir(s.caddyfilePath), 0o755)
-	_ = os.WriteFile(s.caddyfilePath, []byte(content), 0o644)
+	_ = s.writeCaddyfile(content)
 }
 
 // caddyLoad sends a new Caddyfile to the Caddy admin API for hot reload.
 // Caddy auto-rolls back if the config is rejected.
 func (s *deployServer) caddyLoad(caddyfile string) error {
 	// Convert Caddyfile to JSON first via caddy adapt.
-	cmd := exec.Command(s.caddy(), "adapt", "--config", "-", "--adapter", "caddygee")
-	cmd.Stdin = strings.NewReader(caddyfile)
-	jsonBytes, err := cmd.Output()
+	ctx, cancel := context.WithTimeout(context.Background(), caddyTimeout)
+	defer cancel()
+	jsonBytes, errOut, err := runCaddy(ctx, s.caddy(), caddyfile, "adapt", "--config", "-", "--adapter", "caddygee")
 	if err != nil {
-		if ee, ok := err.(*exec.ExitError); ok {
-			return fmt.Errorf("caddy adapt: %s", strings.TrimSpace(string(ee.Stderr)))
-		}
-		return fmt.Errorf("caddy adapt: %w", err)
+		return fmt.Errorf("caddy adapt: %w: %s", err, strings.TrimSpace(string(errOut)))
 	}
 
 	url := adminURL(s.adminAddr) + "/load"
