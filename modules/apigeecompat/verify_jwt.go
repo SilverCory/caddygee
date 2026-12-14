@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -105,9 +106,17 @@ func (v *VerifyJWT) Provision(ctx caddy.Context) error {
 	if err != nil {
 		return fmt.Errorf("verify_jwt: %w", err)
 	}
-	v.jwksClient = &http.Client{Timeout: 10 * time.Second, Transport: guard.HTTPTransport()}
+	v.jwksClient = &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: guard.HTTPTransport(),
+		// jwks_uri is checked when the fragment is deployed; a redirect would
+		// fetch from a URL nobody checked, possibly over plain http (AUTH-15).
+		CheckRedirect: func(*http.Request, []*http.Request) error { return errJWKSRedirect },
+	}
 	return nil
 }
+
+var errJWKSRedirect = errors.New("jwks_uri redirected; set jwks_uri to the final URL")
 
 // ServeHTTP verifies the JWT and populates flow variables, then calls next.
 func (v *VerifyJWT) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp.Handler) error {

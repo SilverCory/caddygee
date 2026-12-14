@@ -9,7 +9,7 @@
 | Affects | release |
 | Attacker | Tenant with deploy rights, or whoever controls the JWKS host or an open redirect on it |
 | CWE | CWE-918 Server-Side Request Forgery |
-| Status | Open |
+| Status | Fixed on release (the JWKS client refuses every redirect, and connects through the dial guard) |
 
 ## Summary
 The fragment policy checks `jwks_uri` at deploy time with the same rules as upstreams (no loopback, link-local or private addresses). The module fetches it with a plain `http.Client`, which follows up to 10 redirects to any scheme and host. A JWKS URL that redirects makes the gateway send GET requests to addresses the policy forbids, and can downgrade an `https` JWKS URL to `http`. This is POL-18 for `verify_jwt`. AUTH-06 covers status, size and locking, not redirects.
