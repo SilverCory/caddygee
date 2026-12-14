@@ -34,7 +34,7 @@ Round 2 found that several round 1 fixes hold against the original attack but no
 | Critical | 4 |
 | High | 21 |
 | Medium | 53 |
-| Low | 57 |
+| Low | 58 |
 | Informational | 9 |
 
 ## Where to start
@@ -166,6 +166,7 @@ Fixing the findings one at a time won't close them. For example, allowlisting Ca
 | [SRV-08](findings/SRV-08-deploy-server-request-limits.md) | Low | Deploy server has no HTTP timeouts, truncates large fragments silently, and holds a global lock across slow work | master, fix/preflow-scope, #10, #11 | Open |
 | [SRV-18](findings/SRV-18-admin-api-global-ids-across-projects.md) | Low | Admin API developer and product IDs are global, so tenants can squat and probe each other's, and apps can use another project's developer | release | Open |
 | [SRV-19](findings/SRV-19-ownership-check-fails-open-on-read-error.md) | Low | The admin API's ownership check treats a Firestore read error as "no other owner" | release | Open |
+| [SRV-23](findings/SRV-23-debug-token-revoke-any-caller.md) | Low | Any admin caller can revoke any debug token, and the token ID isn't checked | release | Open |
 | [SUP-02](findings/SUP-02-go-jose-jwk-cpu-dos.md) | Low | go-jose v4.1.5 (GO-2026-6810) lets an unauthenticated JWT burn CPU in verify_jwt | master, fix/preflow-scope, #10, #11 | Fixed on release (go-jose v4.1.9) |
 | [SUP-05](findings/SUP-05-eol-unpinned-base-images.md) | Low | Runtime image is based on end-of-life Alpine 3.21, and no base image is pinned by digest | master, fix/preflow-scope, #10, #11 | Open |
 | [SUP-06](findings/SUP-06-container-runtime-hardening.md) | Low | Container runtime hardening gaps: no supervision of caddygee-server, shared uid, deploy port on all interfaces, extra tools | master, fix/preflow-scope, #10, #11 | Open |

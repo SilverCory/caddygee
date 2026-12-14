@@ -444,7 +444,7 @@ var sysTenantAttacks = []sysTenantAttack{
 		fragment: "\troute /evil/env {\n\t\trespond \"{env.DEBUG_SIGNING_KEY}\"\n\t}\n"},
 	{name: "file_server of the container filesystem", probe: sysGET("/evil/fs/etc/passwd"),
 		fragment: "\troute /evil/fs/* {\n\t\turi strip_prefix /evil/fs\n\t\troot * /\n\t\tfile_server\n\t}\n"},
-	{name: "site block breakout", open: "SRV-01",
+	{name: "site block breakout",
 		fragment: "\troute /evil/* {\n\t\trespond \"x\"\n\t}\n}\n\nhttp://nobody.invalid:LISTEN {\n"},
 	{name: "global forward_auth",
 		fragment: "\tforward_auth UPSTREAM {\n\t\turi /capture\n\t}\n"},

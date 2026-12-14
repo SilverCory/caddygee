@@ -27,3 +27,6 @@ An instance can serve no routes or a stale config until the next bucket change. 
 
 ## Recommendation
 Write the Caddyfile to a temp file in the same directory and `os.Rename` it into place. Start Caddy from caddygee-server (or a small supervisor) so either process exiting stops the container, and forward signals. Make the config directory read-only to the Caddy process once the admin API is the only reload path.
+
+## Progress
+Partly fixed on `release` with SRV-16: the Caddyfile is written to a temporary file and renamed, so Caddy never reads a half-written file, and `entrypoint.sh` waits for it as long as caddygee-server runs. `TestSecurity_SRV09_CaddyfileWrittenAtomically` now always runs. Still open: caddygee-server isn't supervised after Caddy starts.

@@ -300,7 +300,6 @@ func TestSecurity_SRV17_PolicyCacheBounded(t *testing.T) {
 }
 
 func TestSecurity_SRV17_ConcurrentPolicyChecksBounded(t *testing.T) {
-	securitytest.Open(t, "SRV-17")
 	dir := t.TempDir()
 	bin := srv2WrapCaddy(t, `mkdir `+dir+`/run.$$
 n=$(ls -d `+dir+`/run.* | wc -l)

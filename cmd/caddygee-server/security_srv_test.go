@@ -669,7 +669,6 @@ func inode(t *testing.T, path string) uint64 {
 }
 
 func TestSecurity_SRV09_CaddyfileWrittenAtomically(t *testing.T) {
-	securitytest.Open(t, "SRV-09")
 	h := newSrvHarness(t)
 	h.gcs.put("bucket", "my-project/orders.caddyfile", "route /orders {\n\trespond ok\n}")
 	writers := map[string]func(){

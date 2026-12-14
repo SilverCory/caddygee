@@ -101,7 +101,6 @@ func sys2DeployWithStaleFragment(t *testing.T, n int) int {
 }
 
 func TestSecurity_SYS12_DeployWorkUnderLockDoesNotGrowWithBucket(t *testing.T) {
-	securitytest.Open(t, "SYS-12")
 	small := sys2DeployWithStaleFragment(t, 4)
 	large := sys2DeployWithStaleFragment(t, 24)
 	t.Logf("caddy validations per deploy: %d with 5 stored fragments, %d with 25", small, large)

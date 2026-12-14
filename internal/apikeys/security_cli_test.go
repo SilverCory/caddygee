@@ -305,7 +305,7 @@ func TestSecurity_CLI10_PruneOnlyDeletesTheAppsOwnSecretAndKey(t *testing.T) {
 	e.store.keys[otherKey] = Key{AppID: "payments_mobile", Enabled: true}
 	e.secrets.secrets["db-password"] = &fakeSecret{versions: []string{"pw"}}
 	// A managed app document whose secret and consumer_key fields point elsewhere.
-	e.store.apps["orders_old"] = App{Name: "old", ManagedBy: ManagedBy, Secret: "db-password", ConsumerKey: otherKey, Rotation: 1, Status: "approved"}
+	e.store.apps["orders_old"] = App{Name: "old", ManagedBy: ManagedBy, Project: "proj-default", Secret: "db-password", ConsumerKey: otherKey, Rotation: 1, Status: "approved"}
 	out, _ := cliSync(e, []API{cliAPI("orders", "/orders", "web", "user:a@example.com")}, Options{Prune: true})
 	if _, ok := e.secrets.secrets["db-password"]; !ok {
 		t.Errorf("prune deleted secret db-password named by the app document, not apikey_orders_old:\n%s", out)
@@ -320,8 +320,8 @@ func TestSecurity_CLI10_SyncDoesNotRepointAnotherAppsKey(t *testing.T) {
 	e := newEnv()
 	otherKey := Hash("someone-elses-key")
 	e.store.keys[otherKey] = Key{AppID: "payments_mobile", Enabled: true}
-	e.secrets.secrets["apikey_orders_web"] = &fakeSecret{versions: []string{"x"}, readers: []string{"user:a@example.com"}}
-	e.store.apps["orders_web"] = App{Name: "web", DeveloperID: "web", Status: "approved", ProductIDs: []string{"orders"}, ManagedBy: ManagedBy, Secret: "apikey_orders_web", ConsumerKey: otherKey, Rotation: 1}
+	e.secrets.secrets["apikey_orders_web"] = &fakeSecret{versions: []string{"x"}, readers: []string{"user:a@example.com"}, managed: true, owner: "proj-default"}
+	e.store.apps["orders_web"] = App{Name: "web", DeveloperID: "web", Status: "approved", ProductIDs: []string{"orders"}, ManagedBy: ManagedBy, Project: "proj-default", Secret: "apikey_orders_web", ConsumerKey: otherKey, Rotation: 1}
 	out, _ := cliSync(e, []API{cliAPI("orders", "/orders", "web", "user:a@example.com")}, Options{})
 	if k := e.store.keys[otherKey]; k.AppID != "payments_mobile" {
 		t.Errorf("sync re-pointed another app's key to %q, moving that key holder onto the orders product:\n%s", k.AppID, out)
