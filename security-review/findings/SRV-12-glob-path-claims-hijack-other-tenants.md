@@ -9,7 +9,7 @@
 | Affects | release |
 | Attacker | tenant with deploy rights |
 | CWE | CWE-706 Use of Incorrectly-Resolved Name or Reference |
-| Status | Open |
+| Status | Fixed on release (top-level path matchers must be fixed prefixes of ASCII letters, digits and `._~-`, so glob, escape and non-ASCII patterns are refused in fragments and CADDYGEE_PATH_OWNERS) |
 
 ## Summary
 This bypasses the SRV-02 fix. Ownership compares path patterns as literal prefixes, but Caddy's path matcher treats a pattern without `*` as a `path.Match` glob, where `?` and `[...]` match characters. A tenant claiming `/[o]rders/v1/login` or `/order?` doesn't overlap `/orders` by the claim rules, yet its handle block matches `/orders/v1/login` or `/orders`. When its object name sorts first, it serves those requests in place of the owner.

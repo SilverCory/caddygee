@@ -133,6 +133,19 @@ gcloud run services update caddygee \
   --update-env-vars=_RESTART=$(date +%s)
 ```
 
+### Path ownership records
+
+Each fragment object carries a custom metadata key, `caddygee-claimed-at`, recording when its project first claimed each of its paths and ID token audiences. It is a JSON object of claim → Unix nanoseconds, for example `{"/orders":1765584000000000000,"https://svc.example.com":1765584000000000000}`. Only the deploy server writes it. Ownership is decided from it, never from the object's `timeCreated`, which GCS resets on every overwrite.
+
+| Event | Recorded claim time |
+|---|---|
+| A path or audience the project already claims in a stored fragment that passes the fragment policy | Kept from the earliest such fragment |
+| A new path or audience | Now, or just after the newest time in the bucket if that is later, so a new claim is always the newest even if an instance's clock is behind |
+| An object without the key, written before claim times were recorded | Its `timeCreated`, the order earlier releases used, so upgrading doesn't change which fragment serves a path. Its next redeploy records that time |
+| Unreadable metadata | Its `timeCreated`, with a warning in the log |
+
+At cold start and on each sync, every claim goes to the project with the oldest claim on it, with ties going to the object name. A fragment is served only if its project owns everything it claims. A fragment written to the bucket directly, for example with `gcloud storage cp`, has no key and is dated by its new `timeCreated`, so it loses every path another project already claims. Deploy through `/deploy` instead.
+
 ## Migrating existing data
 
 API products, apps and KVM maps belong to the project whose routes use them, and the gateway rejects data with no project. An app or product without one stops its keys working, and a KVM map stored without a project isn't found. A product must also list its proxies' base paths exactly: empty `base_paths` and `/`, which once covered every proxy, now cover nothing. Before deploying a version with project scoping or exact base paths, run `caddygee-server migrate` against the gateway's Firestore project.

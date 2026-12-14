@@ -1,7 +1,10 @@
 package main
 
 import (
+	"encoding/json"
 	"fmt"
+	"log"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -12,10 +15,12 @@ import (
 )
 
 // Every fragment shares the gateway's one site block, so path ownership is
-// what keeps tenants apart. A project owns the path prefixes it was first to
-// route, unless CADDYGEE_PATH_OWNERS assigns them. Each served fragment is
-// wrapped in a handle block matching only its prefixes, so its routes can't
-// run for, or fall through to, another tenant's requests.
+// what keeps tenants apart. A project owns the path prefixes and audiences it
+// was first to claim, unless CADDYGEE_PATH_OWNERS assigns them. When each
+// claim was made is recorded in its fragment object's metadata, because GCS
+// resets timeCreated whenever an object is overwritten (SRV-15). Each served
+// fragment is wrapped in a handle block matching only its prefixes, so its
+// routes can't run for, or fall through to, another tenant's requests.
 
 // ownerMatcherPrefix names the server-generated matchers. Fragments can't use it.
 const ownerMatcherPrefix = "caddygee_owner_"
@@ -32,27 +37,37 @@ type pathClaim struct {
 	wild   bool
 }
 
+// claimPrefixPattern is the only form a claimed prefix may take: segments of
+// unreserved ASCII characters. Caddy's path matcher treats ?, [, ], \ and %
+// as glob or escape syntax, so a pattern using them matches paths its literal
+// prefix doesn't cover (SRV-12). Non-ASCII is refused so Unicode case folding
+// can't make two different-looking prefixes the same.
+var claimPrefixPattern = regexp.MustCompile(`^(/[A-Za-z0-9._~-]+)+$`)
+
 // claimOf turns a route path pattern into a claim. Paths are compared in
 // lower case, as Caddy's path matcher is case-insensitive. It reports false
-// for patterns with no fixed prefix or with a wildcard before the end.
+// unless the pattern is a fixed prefix (claimPrefixPattern, no . or ..
+// segments) followed by nothing, "/", "/*" or "*", so that the claim covers
+// exactly what Caddy matches.
 func claimOf(p string) (pathClaim, bool) {
-	if !strings.HasPrefix(p, "/") {
-		return pathClaim{}, false
-	}
-	p = strings.ToLower(p)
 	c := pathClaim{prefix: p}
 	switch {
 	case strings.HasSuffix(p, "/*"):
 		c.prefix = strings.TrimSuffix(p, "/*")
 	case strings.HasSuffix(p, "*"):
 		c.prefix, c.wild = strings.TrimSuffix(p, "*"), true
+	case strings.HasSuffix(p, "/"):
+		c.prefix = strings.TrimSuffix(p, "/")
 	}
-	if !c.wild {
-		c.prefix = strings.TrimRight(c.prefix, "/")
-	}
-	if strings.Contains(c.prefix, "*") || strings.Trim(c.prefix, "/") == "" {
+	if !claimPrefixPattern.MatchString(c.prefix) {
 		return pathClaim{}, false
 	}
+	for _, seg := range strings.Split(c.prefix, "/") {
+		if seg == "." || seg == ".." {
+			return pathClaim{}, false
+		}
+	}
+	c.prefix = strings.ToLower(c.prefix)
 	return c, true
 }
 
@@ -149,11 +164,78 @@ func parsePathOwners(raw string) ([]pathOwner, error) {
 	return out, nil
 }
 
+// key names the claim in claimsMetadataKey: the path claim as String prints
+// it, or the audience origin.
+func (o pathOwner) key() string {
+	if o.audience != "" {
+		return o.audience
+	}
+	return o.claim.String()
+}
+
+// owners lists a fragment's claims as pathOwners for project.
+func (c fragmentClaims) owners(project string) []pathOwner {
+	var out []pathOwner
+	for _, p := range c.paths {
+		out = append(out, pathOwner{project: project, claim: p})
+	}
+	for _, a := range c.audiences {
+		out = append(out, pathOwner{project: project, audience: a})
+	}
+	return out
+}
+
+// claimsMetadataKey is the custom metadata key on a fragment object holding
+// when its project first claimed each of the fragment's paths and audiences,
+// as a JSON object of claim key → Unix nanoseconds. The deploy server sets it
+// on every write, carrying each claim's time forward from the project's
+// stored fragments, so a redeploy keeps the claim's age and a new claim is
+// always the newest.
+const claimsMetadataKey = "caddygee-claimed-at"
+
+// maxClaimsMetadata keeps claimsMetadataKey inside GCS's 8 KiB limit on an
+// object's custom metadata.
+const maxClaimsMetadata = 7 << 10
+
+func encodeClaimTimes(m map[string]time.Time) string {
+	raw := make(map[string]int64, len(m))
+	for k, t := range m {
+		raw[k] = t.UnixNano()
+	}
+	b, _ := json.Marshal(raw)
+	return string(b)
+}
+
+func decodeClaimTimes(s string) (map[string]time.Time, error) {
+	var raw map[string]int64
+	if err := json.Unmarshal([]byte(s), &raw); err != nil {
+		return nil, err
+	}
+	out := make(map[string]time.Time, len(raw))
+	for k, n := range raw {
+		out[k] = time.Unix(0, n)
+	}
+	return out, nil
+}
+
+// checkClaimsSize refuses a fragment whose claims can't be recorded.
+func checkClaimsSize(claims fragmentClaims) error {
+	m := map[string]time.Time{}
+	for _, o := range claims.owners("") {
+		m[o.key()] = time.Unix(0, 1<<62)
+	}
+	if n := len(encodeClaimTimes(m)); n > maxClaimsMetadata {
+		return policyErr("fragment routes too many paths to record their ownership (%d bytes, limit %d); split it into several services", n, maxClaimsMetadata)
+	}
+	return nil
+}
+
 // storedFragment is a fragment and the object it is stored in.
 type storedFragment struct {
 	name    string // project/service.caddyfile
 	content string
-	created time.Time
+	created time.Time            // the object's timeCreated, which GCS resets on every overwrite
+	claimed map[string]time.Time // from claimsMetadataKey; nil for objects written before it existed
 }
 
 func (f storedFragment) project() string {
@@ -161,69 +243,166 @@ func (f storedFragment) project() string {
 	return p
 }
 
+// claimTime is when f's project claimed key. Objects written before claims
+// were recorded fall back to their timeCreated, the order earlier releases
+// used, so upgrading doesn't change which fragment serves a path.
+func (f storedFragment) claimTime(key string) time.Time {
+	if t, ok := f.claimed[key]; ok {
+		return t
+	}
+	return f.created
+}
+
+// latest is the newest time f records.
+func (f storedFragment) latest() time.Time {
+	t := f.created
+	for _, c := range f.claimed {
+		if c.After(t) {
+			t = c
+		}
+	}
+	return t
+}
+
+// claimTimes dates each of claims for a fragment project is about to store.
+// A claim the project already makes in a stored fragment that passes the
+// policy keeps its earliest time there; any other claim is dated after
+// everything stored, so it is the newest claim in the bucket even if this
+// instance's clock is behind GCS's or another instance's.
+func (s *deployServer) claimTimes(project string, claims fragmentClaims, stored []storedFragment, now time.Time) map[string]time.Time {
+	newest := now
+	for _, f := range stored {
+		if t := f.latest(); !t.Before(newest) {
+			newest = t.Add(time.Microsecond)
+		}
+	}
+	out := map[string]time.Time{}
+	for _, o := range claims.owners(project) {
+		out[o.key()] = newest
+	}
+	for _, f := range stored {
+		if f.project() != project {
+			continue
+		}
+		fc, err := s.checkFragment(f.content)
+		if err != nil {
+			continue
+		}
+		for _, o := range fc.owners(project) {
+			if t, ok := out[o.key()]; ok && f.claimTime(o.key()).Before(t) {
+				out[o.key()] = f.claimTime(o.key())
+			}
+		}
+	}
+	return out
+}
+
 // fragmentPlan is the outcome of checking a set of fragments together.
 type fragmentPlan struct {
 	served   map[string]fragmentClaims // object name → the prefixes and audiences it owns
 	rejected map[string]string         // object name → why it isn't served
-	order    []storedFragment          // fragments in the order they were considered
+	order    []storedFragment          // fragments by their oldest claim
 }
 
 // planFragments checks every fragment against the policy and path ownership.
-// Fragments are considered oldest first, so an existing owner keeps its
-// prefixes when another project later deploys an overlapping one.
+// Each path or audience belongs to the project with the oldest claim on it
+// (claimTime; ties go to the object name), and a fragment is served only if
+// its project owns everything it claims. A claim stays its project's while
+// another of the fragment's claims loses, so a conflict never frees paths
+// for a third project.
 func (s *deployServer) planFragments(frags []storedFragment) fragmentPlan {
-	sort.SliceStable(frags, func(i, j int) bool {
-		if !frags[i].created.Equal(frags[j].created) {
-			return frags[i].created.Before(frags[j].created)
-		}
-		return frags[i].name < frags[j].name
-	})
-	plan := fragmentPlan{served: map[string]fragmentClaims{}, rejected: map[string]string{}, order: frags}
-	var taken []pathOwner
-	for _, f := range frags {
+	plan := fragmentPlan{served: map[string]fragmentClaims{}, rejected: map[string]string{}}
+	type entry struct {
+		frag  int
+		owner pathOwner
+		at    time.Time
+	}
+	var entries []entry
+	oldest := make([]time.Time, len(frags))
+	for i, f := range frags {
+		oldest[i] = f.created
 		claims, err := s.checkFragment(f.content)
 		if err != nil {
 			plan.rejected[f.name] = err.Error()
 			continue
 		}
-		if reason := s.ownershipConflict(f.project(), claims, taken); reason != "" {
+		owners := claims.owners(f.project())
+		if reason := s.assignedConflict(owners); reason != "" {
 			plan.rejected[f.name] = reason
 			continue
 		}
-		for _, c := range claims.paths {
-			taken = append(taken, pathOwner{project: f.project(), claim: c})
-		}
-		for _, a := range claims.audiences {
-			taken = append(taken, pathOwner{project: f.project(), audience: a})
-		}
 		plan.served[f.name] = claims
+		for _, o := range owners {
+			at := f.claimTime(o.key())
+			entries = append(entries, entry{i, o, at})
+			if at.Before(oldest[i]) {
+				oldest[i] = at
+			}
+		}
+	}
+	sort.SliceStable(entries, func(i, j int) bool {
+		a, b := entries[i], entries[j]
+		if !a.at.Equal(b.at) {
+			return a.at.Before(b.at)
+		}
+		if frags[a.frag].name != frags[b.frag].name {
+			return frags[a.frag].name < frags[b.frag].name
+		}
+		return a.owner.key() < b.owner.key()
+	})
+	var taken []pathOwner
+	for _, e := range entries {
+		if reason := takenConflict(e.owner, taken); reason != "" {
+			name := frags[e.frag].name
+			if _, ok := plan.served[name]; ok {
+				delete(plan.served, name)
+				plan.rejected[name] = reason
+			}
+			continue
+		}
+		taken = append(taken, e.owner)
+	}
+
+	idx := make([]int, len(frags))
+	for i := range idx {
+		idx[i] = i
+	}
+	sort.SliceStable(idx, func(i, j int) bool {
+		a, b := idx[i], idx[j]
+		if !oldest[a].Equal(oldest[b]) {
+			return oldest[a].Before(oldest[b])
+		}
+		return frags[a].name < frags[b].name
+	})
+	for _, i := range idx {
+		plan.order = append(plan.order, frags[i])
 	}
 	return plan
 }
 
-func (s *deployServer) ownershipConflict(project string, claims fragmentClaims, taken []pathOwner) string {
-	for _, c := range claims.paths {
+// assignedConflict checks claims against CADDYGEE_PATH_OWNERS.
+func (s *deployServer) assignedConflict(claims []pathOwner) string {
+	for _, c := range claims {
 		for _, o := range s.pathOwners {
-			if o.conflicts(project, c) {
-				return fmt.Sprintf("fragment not allowed: path %s is assigned to another project", c)
+			if c.audience == "" && o.conflicts(c.project, c.claim) {
+				return fmt.Sprintf("fragment not allowed: path %s is assigned to another project", c.claim)
 			}
-		}
-		for _, o := range taken {
-			if o.conflicts(project, c) {
-				return fmt.Sprintf("fragment not allowed: path %s overlaps %s, which another project already routes", c, o.claim)
+			if c.audience != "" && o.conflictsAudience(c.project, c.audience) {
+				return fmt.Sprintf("fragment not allowed: ID token audience %s is assigned to another project", c.audience)
 			}
 		}
 	}
-	for _, a := range claims.audiences {
-		for _, o := range s.pathOwners {
-			if o.conflictsAudience(project, a) {
-				return fmt.Sprintf("fragment not allowed: ID token audience %s is assigned to another project", a)
-			}
+	return ""
+}
+
+// takenConflict checks a claim against older claims of other projects.
+func takenConflict(c pathOwner, taken []pathOwner) string {
+	for _, o := range taken {
+		if c.audience == "" && o.conflicts(c.project, c.claim) {
+			return fmt.Sprintf("fragment not allowed: path %s overlaps %s, which another project already routes", c.claim, o.claim)
 		}
-		for _, o := range taken {
-			if o.conflictsAudience(project, a) {
-				return fmt.Sprintf("fragment not allowed: ID token audience %s is already used by another project", a)
-			}
+		if c.audience != "" && o.conflictsAudience(c.project, c.audience) {
+			return fmt.Sprintf("fragment not allowed: ID token audience %s is already used by another project", c.audience)
 		}
 	}
 	return ""
@@ -317,13 +496,24 @@ func lastLine(s string) string {
 	return s
 }
 
-// storedFragments pairs fragment contents with their objects' creation times.
+// storedFragments pairs fragment contents with their objects' creation times
+// and recorded claim times.
 func storedFragments(attrs []*storage.ObjectAttrs, contents map[string]string) []storedFragment {
 	var out []storedFragment
 	for _, a := range attrs {
-		if c, ok := contents[a.Name]; ok {
-			out = append(out, storedFragment{name: a.Name, content: c, created: a.Created})
+		c, ok := contents[a.Name]
+		if !ok {
+			continue
 		}
+		f := storedFragment{name: a.Name, content: c, created: a.Created}
+		if raw, ok := a.Metadata[claimsMetadataKey]; ok {
+			claimed, err := decodeClaimTimes(raw)
+			if err != nil {
+				log.Printf("WARNING: %s has unreadable %s metadata; dating its claims from the object's creation time: %v", a.Name, claimsMetadataKey, err)
+			}
+			f.claimed = claimed
+		}
+		out = append(out, f)
 	}
 	return out
 }

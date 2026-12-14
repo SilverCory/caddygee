@@ -120,14 +120,28 @@ Stored fragments are checked again on every instance at cold start and on each s
 
 ### Path ownership
 
-A project owns the path prefixes its routes match. No other project can route those prefixes or anything nested in them. Paths are compared without case, as Caddy matches them.
+A project owns the path prefixes its routes match, and the ID token audiences its `google_auth` and `service_callout` policies use. No other project can route those prefixes or anything nested in them. Paths are compared without case, as Caddy matches them.
+
+A top-level route's path must be a fixed prefix that Caddy matches literally, so the claim and Caddy's routing can't disagree:
+
+| Allowed | Refused (`400`) |
+|---|---|
+| Segments of ASCII letters, digits and `._~-`, such as `/orders/v2` | Glob and escape characters: `?`, `[`, `]`, `\`, `%`, and `*` anywhere but the end |
+| Ending in nothing, `/`, `/*` or `*` (`/orders`, `/orders/`, `/orders/*`, `/orders-*`) | Non-ASCII characters, empty segments (`//`), and `.` or `..` segments |
+
+The transpiler only emits base paths of this form. `CADDYGEE_PATH_OWNERS` entries follow the same rule.
 
 | Situation | Result |
 |---|---|
 | The operator assigned the prefix in `CADDYGEE_PATH_OWNERS` | Only that project can deploy it; others get `409` |
 | Unassigned, and no other project routes it | The deploy claims it |
 | Unassigned, and another project already routes it or a prefix containing it | `409` |
-| Two stored fragments from different projects overlap, for example from before this check existed | The older object is served, and the newer one is dropped with a warning |
+| The project redeploys a fragment that routes the same path | It keeps its claim, with the original claim time |
+| The project moves a path to another of its services | It keeps its claim while either fragment routes it |
+| The project redeploys without a path, or deletes the fragment | The path is released, and any project can claim it |
+| Two stored fragments from different projects overlap, for example from before this check existed | Each path goes to the project that claimed it first. A fragment that lost any of its paths is dropped with a warning, but keeps the paths it won |
+
+A path's claim time is recorded when it is first claimed, not taken from the object, because GCS resets an object's creation time whenever it is overwritten. See [Path ownership records](infrastructure.md#path-ownership-records).
 
 The server wraps each fragment in a `handle` block matching only its own prefixes. A request routed into a fragment never reaches another project's routes. A request its routes don't answer gets a 404, as does any path no project owns.
 

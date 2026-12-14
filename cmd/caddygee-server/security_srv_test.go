@@ -71,28 +71,47 @@ func srvBinaries(t testing.TB) (caddyBin, serverBin string) {
 }
 
 // srvFakeGCS is a minimal GCS JSON/XML API fake, enough for the storage client
-// used by caddygee-server when STORAGE_EMULATOR_HOST is set.
+// used by caddygee-server when STORAGE_EMULATOR_HOST is set. Like GCS, every
+// write is a new generation with a new timeCreated and the custom metadata
+// sent with it.
 type srvFakeGCS struct {
 	mu      sync.Mutex
 	objects map[string][]byte // "bucket/name"
 	gens    map[string]int64
+	created map[string]time.Time
+	meta    map[string]map[string]string
 	nextGen int64
 	srv     *httptest.Server
 }
 
 func newSrvFakeGCS(t testing.TB) *srvFakeGCS {
-	f := &srvFakeGCS{objects: map[string][]byte{}, gens: map[string]int64{}}
+	f := &srvFakeGCS{}
 	f.srv = httptest.NewServer(http.HandlerFunc(f.handle))
 	t.Cleanup(f.srv.Close)
 	return f
 }
 
 func (f *srvFakeGCS) put(bucket, name, content string) {
+	f.putObject(bucket, name, content, nil, time.Now())
+}
+
+// putObject stores an object with the given metadata and timeCreated.
+func (f *srvFakeGCS) putObject(bucket, name, content string, meta map[string]string, created time.Time) int64 {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.objects == nil {
+		f.objects, f.gens = map[string][]byte{}, map[string]int64{}
+	}
+	if f.created == nil {
+		f.created, f.meta = map[string]time.Time{}, map[string]map[string]string{}
+	}
 	f.nextGen++
-	f.objects[bucket+"/"+name] = []byte(content)
-	f.gens[bucket+"/"+name] = f.nextGen
+	k := bucket + "/" + name
+	f.objects[k] = []byte(content)
+	f.gens[k] = f.nextGen
+	f.created[k] = created
+	f.meta[k] = meta
+	return f.nextGen
 }
 
 func (f *srvFakeGCS) get(bucket, name string) (string, bool) {
@@ -100,6 +119,27 @@ func (f *srvFakeGCS) get(bucket, name string) (string, bool) {
 	defer f.mu.Unlock()
 	b, ok := f.objects[bucket+"/"+name]
 	return string(b), ok
+}
+
+// metadata returns an object's custom metadata.
+func (f *srvFakeGCS) metadata(bucket, name string) map[string]string {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.meta[bucket+"/"+name]
+}
+
+type srvFakeObject struct {
+	Name        string            `json:"name"`
+	Bucket      string            `json:"bucket"`
+	Generation  string            `json:"generation"`
+	TimeCreated string            `json:"timeCreated"`
+	Metadata    map[string]string `json:"metadata,omitempty"`
+}
+
+// object describes an object. Caller holds f.mu.
+func (f *srvFakeGCS) object(bucket, name string) srvFakeObject {
+	k := bucket + "/" + name
+	return srvFakeObject{name, bucket, fmt.Sprint(f.gens[k]), f.created[k].UTC().Format(time.RFC3339Nano), f.meta[k]}
 }
 
 func (f *srvFakeGCS) handle(w http.ResponseWriter, r *http.Request) {
@@ -118,7 +158,10 @@ func (f *srvFakeGCS) handle(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), 400)
 			return
 		}
-		var m struct{ Name string }
+		var m struct {
+			Name     string
+			Metadata map[string]string
+		}
 		_ = json.NewDecoder(meta).Decode(&m)
 		data, err := mr.NextPart()
 		if err != nil {
@@ -126,24 +169,22 @@ func (f *srvFakeGCS) handle(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		content, _ := io.ReadAll(data)
-		f.put(bucket, m.Name, string(content))
-		json.NewEncoder(w).Encode(map[string]string{"name": m.Name, "bucket": bucket, "generation": "1"})
+		f.putObject(bucket, m.Name, string(content), m.Metadata, time.Now())
+		f.mu.Lock()
+		obj := f.object(bucket, m.Name)
+		f.mu.Unlock()
+		json.NewEncoder(w).Encode(obj)
 	case strings.HasPrefix(p, "/storage/v1/b/"):
 		parts := strings.SplitN(strings.TrimPrefix(p, "/storage/v1/b/"), "/", 3)
 		bucket := parts[0]
 		if len(parts) == 2 && parts[1] == "o" {
 			prefix := r.URL.Query().Get("prefix")
-			type item struct {
-				Name       string `json:"name"`
-				Bucket     string `json:"bucket"`
-				Generation string `json:"generation"`
-			}
-			var items []item
+			items := []srvFakeObject{}
 			f.mu.Lock()
-			for k, gen := range f.gens {
+			for k := range f.gens {
 				name, ok := strings.CutPrefix(k, bucket+"/")
 				if ok && strings.HasPrefix(name, prefix) {
-					items = append(items, item{name, bucket, fmt.Sprint(gen)})
+					items = append(items, f.object(bucket, name))
 				}
 			}
 			f.mu.Unlock()
@@ -155,6 +196,8 @@ func (f *srvFakeGCS) handle(w http.ResponseWriter, r *http.Request) {
 			f.mu.Lock()
 			delete(f.objects, bucket+"/"+parts[2])
 			delete(f.gens, bucket+"/"+parts[2])
+			delete(f.created, bucket+"/"+parts[2])
+			delete(f.meta, bucket+"/"+parts[2])
 			f.mu.Unlock()
 			w.WriteHeader(http.StatusNoContent)
 			return

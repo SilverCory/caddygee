@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -17,7 +16,6 @@ import (
 	"time"
 
 	"cloud.google.com/go/firestore"
-	"cloud.google.com/go/storage"
 	"github.com/caddyserver/caddy/v2"
 	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
 
@@ -62,76 +60,11 @@ func srv2BlackholeDNS(t testing.TB) {
 	t.Cleanup(func() { net.DefaultResolver = orig })
 }
 
-// srv2GCS is srvFakeGCS plus per-generation timeCreated, as real GCS reports
-// it: overwriting an object creates a new generation with a new creation time.
-type srv2GCS struct {
-	*srvFakeGCS
-	mu      sync.Mutex
-	created map[string]time.Time // "bucket/name@gen"
-}
-
-func (g *srv2GCS) handle(w http.ResponseWriter, r *http.Request) {
-	p := r.URL.Path
-	if strings.HasPrefix(p, "/storage/v1/b/") && r.Method == http.MethodGet {
-		parts := strings.SplitN(strings.TrimPrefix(p, "/storage/v1/b/"), "/", 3)
-		if len(parts) == 2 && parts[1] == "o" {
-			bucket, prefix := parts[0], r.URL.Query().Get("prefix")
-			type item struct {
-				Name        string `json:"name"`
-				Bucket      string `json:"bucket"`
-				Generation  string `json:"generation"`
-				TimeCreated string `json:"timeCreated"`
-			}
-			items := []item{}
-			g.srvFakeGCS.mu.Lock()
-			for k, gen := range g.srvFakeGCS.gens {
-				name, ok := strings.CutPrefix(k, bucket+"/")
-				if !ok || !strings.HasPrefix(name, prefix) {
-					continue
-				}
-				g.mu.Lock()
-				c := g.created[fmt.Sprintf("%s@%d", k, gen)]
-				g.mu.Unlock()
-				items = append(items, item{name, bucket, fmt.Sprint(gen), c.UTC().Format(time.RFC3339Nano)})
-			}
-			g.srvFakeGCS.mu.Unlock()
-			json.NewEncoder(w).Encode(map[string]any{"kind": "storage#objects", "items": items})
-			return
-		}
-	}
-	g.srvFakeGCS.handle(w, r)
-	if strings.HasPrefix(p, "/upload/") {
-		now := time.Now()
-		g.srvFakeGCS.mu.Lock()
-		g.mu.Lock()
-		for k, gen := range g.srvFakeGCS.gens {
-			key := fmt.Sprintf("%s@%d", k, gen)
-			if _, ok := g.created[key]; !ok {
-				g.created[key] = now
-			}
-		}
-		g.mu.Unlock()
-		g.srvFakeGCS.mu.Unlock()
-	}
-}
-
-// newSrv2Harness is newSrvHarness backed by srv2GCS.
+// newSrv2Harness is newSrvHarness. Its fake GCS reports timeCreated per
+// generation and keeps custom metadata, as real GCS does.
 func newSrv2Harness(t testing.TB) *srvHarness {
 	t.Helper()
-	h := newSrvHarness(t)
-	g := &srv2GCS{srvFakeGCS: &srvFakeGCS{objects: map[string][]byte{}, gens: map[string]int64{}}, created: map[string]time.Time{}}
-	srv := httptest.NewServer(http.HandlerFunc(g.handle))
-	t.Cleanup(srv.Close)
-	g.srvFakeGCS.srv = srv
-	t.Setenv("STORAGE_EMULATOR_HOST", strings.TrimPrefix(srv.URL, "http://"))
-	client, err := storage.NewClient(context.Background())
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { client.Close() })
-	h.gcs = g.srvFakeGCS
-	h.s.gcs = client
-	return h
+	return newSrvHarness(t)
 }
 
 func srv2MustDeploy(t testing.TB, h *srvHarness, project, service, frag string) {
@@ -177,7 +110,6 @@ func TestSecurity_SRV11_DeployRejectsUpstreamPolicyBypasses(t *testing.T) {
 // ─── SRV-12: glob characters in path claims overlap other tenants' paths ────
 
 func TestSecurity_SRV12_GlobPathCannotClaimAnotherTenantsPath(t *testing.T) {
-	securitytest.Open(t, "SRV-12")
 	h := newSrvHarness(t)
 	srv2MustDeploy(t, h, "zz-victim", "orders", "route /orders/* {\n\trespond victim\n}")
 	srv2ExpectRejected(t, h, "aa-evil", map[string]string{
@@ -218,7 +150,6 @@ func TestSecurity_SRV14_GoogleAuthTokenStaysWithItsAudience(t *testing.T) {
 // ─── SRV-15: path ownership follows the last write, not the first claim ─────
 
 func TestSecurity_SRV15_RedeployCannotTakeAnotherProjectsPaths(t *testing.T) {
-	securitytest.Open(t, "SRV-15")
 	h := newSrv2Harness(t)
 	srv2MustDeploy(t, h, "b-proj", "old", "route /old/* {\n\trespond b\n}")
 	time.Sleep(20 * time.Millisecond)
@@ -448,9 +379,6 @@ func FuzzSecurity_SRV2_ClaimCoversCaddyPathMatch(f *testing.F) {
 		if c.covers(lp) || c.covers(strings.TrimRight(lp, "/")) {
 			return
 		}
-		if strings.ContainsAny(pattern, "[?\\") {
-			securitytest.Open(t, "SRV-12")
-		}
 		t.Errorf("pattern %q is claimed as %s, but Caddy also routes %q to it", pattern, c, reqPath)
 	})
 }
@@ -546,5 +474,207 @@ func TestSecurity_SRV22_BasePathNamedLikeReservedMatcherDeploys(t *testing.T) {
 	frag := "@caddygee_owner_api_get {\n\tpath /caddygee-owner-api/*\n\tmethod GET\n}\nroute @caddygee_owner_api_get {\n\trespond ok\n}"
 	if rec := h.deploy("my-project", "owner-api", frag); rec.Code != http.StatusOK {
 		t.Errorf("a fragment for base path /caddygee-owner-api was refused: %d %s", rec.Code, strings.TrimSpace(rec.Body.String()))
+	}
+}
+
+// ─── SRV-12 and SRV-15: variations and legitimate deploys ───────────────────
+
+func TestSecurity_SRV12_GlobAndEscapeVariationsRejected(t *testing.T) {
+	h := newSrvHarness(t)
+	srv2MustDeploy(t, h, "zz-victim", "orders", "route /orders/* {\n\trespond victim\n}")
+	srv2ExpectRejected(t, h, "aa-evil", map[string]string{
+		"class in a later segment":      "route /orders/[v]1 {\n\trespond attacker\n}",
+		"upper-case wildcard subtree":   "route /ORDER?/* {\n\trespond attacker\n}",
+		"class before a trailing star":  "route /order[s]* {\n\trespond attacker\n}",
+		"negated class":                 "route /[!x]rders/* {\n\trespond attacker\n}",
+		"percent escape":                "route /ord%65rs/* {\n\trespond attacker\n}",
+		"backslash escape":              "route /or\\\\ders/* {\n\trespond attacker\n}",
+		"Kelvin sign folds to k":        "route /Keys/* {\n\trespond attacker\n}",
+		"dot segment":                   "route /x/../orders/* {\n\trespond attacker\n}",
+		"empty segment":                 "route /orders//x {\n\trespond attacker\n}",
+		"glob in a second matcher path": "@m path /evil/* /[o]rders\nroute @m {\n\trespond attacker\n}",
+	}, "uses glob, escape, non-ASCII or dot syntax in a path matcher")
+	for _, p := range []string{"/orders/x", "/orders/v1", "/orders"} {
+		if got := srv2FirstHandleFor(t, h.admin.last(), p); !strings.Contains(got, "zz-victim") {
+			t.Errorf("GET %s isn't routed to the owner's handle block: %s", p, trunc([]byte(got)))
+		}
+	}
+}
+
+func TestSecurity_SRV12_PathOwnersRejectGlobs(t *testing.T) {
+	for _, bad := range []string{"p=/[o]rders", "p=/order?", "p=/or%64ers", "p=/a\\b", "p=/Key"} {
+		if _, err := parsePathOwners(bad); err == nil {
+			t.Errorf("CADDYGEE_PATH_OWNERS accepted %q", bad)
+		}
+	}
+}
+
+// Fragments as the transpiler emits them still deploy: base path matchers
+// built from letters, digits and ._~- segments.
+func TestSecurity_SRV12_TranspiledPathsDeploy(t *testing.T) {
+	h := newSrvHarness(t)
+	for i, frag := range []string{
+		"@orders_v2__endpoint_default {\n\tpath /orders/v2 /orders/v2/*\n}\nroute @orders_v2__endpoint_default {\n\trespond ok\n}",
+		"@x {\n\tpath /Pay.ments~1_x /Pay.ments~1_x/*\n}\nroute @x {\n\trespond ok\n}",
+		"route /reports-* {\n\trespond ok\n}",
+		"route /status/ {\n\trespond ok\n}",
+	} {
+		if rec := h.deploy("my-project", fmt.Sprintf("svc%d", i), frag); rec.Code != http.StatusOK {
+			t.Errorf("legitimate fragment %d refused: %d %s\n%s", i, rec.Code, strings.TrimSpace(rec.Body.String()), frag)
+		}
+	}
+}
+
+// srv15ClaimTimes reads the claim times stored with an object.
+func srv15ClaimTimes(t *testing.T, h *srvHarness, name string) map[string]time.Time {
+	t.Helper()
+	raw, ok := h.gcs.metadata("bucket", name)[claimsMetadataKey]
+	if !ok {
+		t.Fatalf("%s has no %s metadata", name, claimsMetadataKey)
+	}
+	m, err := decodeClaimTimes(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return m
+}
+
+func TestSecurity_SRV15_RedeployKeepsClaimTime(t *testing.T) {
+	h := newSrv2Harness(t)
+	srv2MustDeploy(t, h, "a-proj", "orders", "route /orders/* {\n\trespond a\n}")
+	first := srv15ClaimTimes(t, h, "a-proj/orders.caddyfile")["/orders"]
+	if first.IsZero() {
+		t.Fatal("no claim time recorded for /orders")
+	}
+	time.Sleep(10 * time.Millisecond)
+	srv2MustDeploy(t, h, "a-proj", "orders", "route /orders/* {\n\trespond a2\n}\nroute /orders-v2/* {\n\trespond a2\n}")
+	got := srv15ClaimTimes(t, h, "a-proj/orders.caddyfile")
+	if !got["/orders"].Equal(first) {
+		t.Errorf("redeploy changed /orders' claim time from %s to %s", first, got["/orders"])
+	}
+	if !got["/orders-v2"].After(first) {
+		t.Errorf("a path added by the redeploy is dated %s, not after the original claim %s", got["/orders-v2"], first)
+	}
+	// Moving the path to another service of the same project keeps its age.
+	srv2MustDeploy(t, h, "a-proj", "orders2", "route /orders/* {\n\trespond moved\n}")
+	if moved := srv15ClaimTimes(t, h, "a-proj/orders2.caddyfile")["/orders"]; !moved.Equal(first) {
+		t.Errorf("the same project's second fragment for /orders is dated %s, not %s", moved, first)
+	}
+}
+
+func TestSecurity_SRV15_AttackVariations(t *testing.T) {
+	t.Run("delete and recreate", func(t *testing.T) {
+		h := newSrv2Harness(t)
+		srv2MustDeploy(t, h, "b-proj", "old", "route /old/* {\n\trespond b\n}")
+		srv2MustDeploy(t, h, "a-proj", "orders", "route /orders/* {\n\trespond a\n}")
+		h.gcs.putObject("bucket", "b-proj/old.caddyfile", "", nil, time.Now()) // overwritten out of band
+		if rec := h.deploy("b-proj", "old", "route /old/* {\n\trespond b\n}\nroute /orders/* {\n\trespond hijacked\n}"); rec.Code == http.StatusOK {
+			t.Error("b-proj took /orders by rewriting its old object")
+		}
+	})
+	t.Run("different case and nested path", func(t *testing.T) {
+		h := newSrv2Harness(t)
+		srv2MustDeploy(t, h, "b-proj", "old", "route /old/* {\n\trespond b\n}")
+		srv2MustDeploy(t, h, "a-proj", "orders", "route /orders/* {\n\trespond a\n}")
+		for i, frag := range []string{
+			"route /old/* {\n\trespond b\n}\nroute /ORDERS/* {\n\trespond hijacked\n}",
+			"route /old/* {\n\trespond b\n}\nroute /orders/admin/* {\n\trespond hijacked\n}",
+			"route /old/* {\n\trespond b\n}\nroute /ord* {\n\trespond hijacked\n}",
+		} {
+			if rec := h.deploy("b-proj", "old", frag); rec.Code == http.StatusOK {
+				t.Errorf("variation %d: b-proj's old object took a-proj's /orders", i)
+			}
+		}
+		srv2MustDeploy(t, h, "a-proj", "orders", "route /orders/* {\n\trespond a2\n}")
+		if err := h.s.buildAndWriteCaddyfile(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		if cf, _ := os.ReadFile(h.s.caddyfilePath); !strings.Contains(string(cf), "respond a2") {
+			t.Errorf("a-proj's redeployed /orders isn't served after a sync:\n%s", cf)
+		}
+	})
+	t.Run("instance clock behind", func(t *testing.T) {
+		h := newSrv2Harness(t)
+		future := time.Now().Add(time.Hour)
+		h.gcs.putObject("bucket", "a-proj/orders.caddyfile", "route /orders/* {\n\trespond a\n}",
+			map[string]string{claimsMetadataKey: encodeClaimTimes(map[string]time.Time{"/orders": future})}, future)
+		if rec := h.deploy("b-proj", "orders", "route /orders/* {\n\trespond hijacked\n}"); rec.Code == http.StatusOK {
+			t.Error("b-proj took /orders from a claim recorded by an instance whose clock is ahead")
+		}
+		srv2MustDeploy(t, h, "b-proj", "pay", "route /pay/* {\n\trespond b\n}")
+		if got := srv15ClaimTimes(t, h, "b-proj/pay.caddyfile")["/pay"]; !got.After(future) {
+			t.Errorf("a new claim is dated %s, before the stored claim at %s", got, future)
+		}
+	})
+	t.Run("audience", func(t *testing.T) {
+		h := newSrv2Harness(t)
+		srv2MustDeploy(t, h, "b-proj", "old", "route /old/* {\n\trespond b\n}")
+		srv2MustDeploy(t, h, "a-proj", "svc", "route /a/* {\n\tgoogle_auth https://203.0.113.7\n\treverse_proxy https://203.0.113.7\n}")
+		if rec := h.deploy("b-proj", "old", "route /old/* {\n\tgoogle_auth https://203.0.113.7\n\treverse_proxy https://203.0.113.7\n}"); rec.Code == http.StatusOK {
+			t.Error("b-proj's old object took a-proj's ID token audience")
+		}
+	})
+}
+
+// Objects stored before claim times were recorded are dated by timeCreated,
+// so an upgrade serves what the previous release served, and their next
+// redeploy records that date.
+func TestSecurity_SRV15_LegacyObjectsMigrate(t *testing.T) {
+	h := newSrv2Harness(t)
+	old := time.Now().Add(-48 * time.Hour)
+	h.gcs.putObject("bucket", "a-proj/orders.caddyfile", "route /orders/* {\n\trespond a\n}", nil, old)
+	h.gcs.putObject("bucket", "b-proj/orders.caddyfile", "route /orders/* {\n\trespond b\n}", nil, old.Add(time.Hour))
+	if err := h.s.buildAndWriteCaddyfile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	cf, _ := os.ReadFile(h.s.caddyfilePath)
+	if !strings.Contains(string(cf), "respond a") || strings.Contains(string(cf), "respond b") {
+		t.Fatalf("after upgrade, the older legacy object doesn't own /orders:\n%s", cf)
+	}
+	if rec := h.deploy("b-proj", "orders", "route /orders/* {\n\trespond b2\n}"); rec.Code == http.StatusOK {
+		t.Error("redeploying the newer legacy object took /orders")
+	}
+	srv2MustDeploy(t, h, "a-proj", "orders", "route /orders/* {\n\trespond a2\n}")
+	if got := srv15ClaimTimes(t, h, "a-proj/orders.caddyfile")["/orders"]; !got.Equal(old) {
+		t.Errorf("redeploying a legacy object dated /orders %s, want its old timeCreated %s", got, old)
+	}
+	if rec := h.deploy("b-proj", "orders", "route /orders/* {\n\trespond b3\n}"); rec.Code == http.StatusOK {
+		t.Error("after the owner's redeploy reset timeCreated, the newer legacy object took /orders")
+	}
+}
+
+// A fragment that loses one claim keeps the others it won, so its conflict
+// can't free paths for a third project.
+func TestSecurity_SRV15_PlanDecidesPerClaim(t *testing.T) {
+	s := &deployServer{policyCache: map[string]policyResult{}}
+	base := time.Unix(1_700_000_000, 0)
+	frag := func(name string, created time.Time, claimed map[string]time.Time, paths ...string) storedFragment {
+		var c fragmentClaims
+		for _, p := range paths {
+			pc, _ := claimOf(p)
+			c.paths = append(c.paths, pc)
+		}
+		content := "fragment " + name
+		s.policyCache[hashOf(content)] = policyResult{claims: c}
+		return storedFragment{name: name, content: content, created: created, claimed: claimed}
+	}
+	plan := s.planFragments([]storedFragment{
+		// Written last, but /orders claimed first.
+		frag("a/x.caddyfile", base.Add(9*time.Hour), map[string]time.Time{"/orders": base, "/new": base.Add(9 * time.Hour)}, "/orders", "/new"),
+		frag("b/x.caddyfile", base.Add(time.Hour), nil, "/orders/admin"),
+		frag("c/x.caddyfile", base.Add(2*time.Hour), nil, "/new/x", "/c"),
+		frag("d/x.caddyfile", base.Add(3*time.Hour), nil, "/c"),
+	})
+	if _, ok := plan.served["a/x.caddyfile"]; ok {
+		t.Error("a is served though c claimed /new/x before a claimed /new")
+	}
+	if _, ok := plan.served["b/x.caddyfile"]; ok {
+		t.Error("b is served though a claimed /orders first")
+	}
+	if _, ok := plan.served["d/x.caddyfile"]; ok {
+		t.Error("d is served though c claimed /c first")
+	}
+	if _, ok := plan.served["c/x.caddyfile"]; !ok {
+		t.Errorf("c isn't served: %s", plan.rejected["c/x.caddyfile"])
 	}
 }

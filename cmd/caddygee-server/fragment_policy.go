@@ -325,7 +325,7 @@ func checkRoutePath(i int, p string) (pathClaim, error) {
 	}
 	c, ok := claimOf(p)
 	if !ok {
-		return pathClaim{}, policyErr("route %d: path %q is too broad; paths must start with a fixed prefix", i, p)
+		return pathClaim{}, policyErr("route %d: path %q must be a fixed prefix of letters, digits and ._~- segments, optionally ending in / or * or /*", i, p)
 	}
 	for _, r := range reservedPaths {
 		if c.overlaps(pathClaim{prefix: r}) {

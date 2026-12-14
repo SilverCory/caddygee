@@ -216,8 +216,7 @@ func sys2Audience(s string) (string, bool) {
 // FuzzSYS2OwnerHandlesAreMutuallyExclusive holds that two path claims the
 // ownership check treats as disjoint produce handle-block matchers that never
 // both match a request the path guard lets through. The handle blocks are
-// what keep one tenant's routes from another tenant's requests. Patterns
-// with glob or escape characters are left to SRV-12.
+// what keep one tenant's routes from another tenant's requests.
 func FuzzSYS2OwnerHandlesAreMutuallyExclusive(f *testing.F) {
 	for _, s := range [][3]string{
 		{"/orders", "/orders-admin", "/orders-admin/x"},
@@ -231,9 +230,6 @@ func FuzzSYS2OwnerHandlesAreMutuallyExclusive(f *testing.F) {
 		f.Add(s[0], s[1], s[2])
 	}
 	f.Fuzz(func(t *testing.T, p1, p2, target string) {
-		if strings.ContainsAny(p1+p2, "[]?%\\{}") {
-			return
-		}
 		c1, ok1 := claimOf(p1)
 		c2, ok2 := claimOf(p2)
 		if !ok1 || !ok2 || c1.overlaps(c2) {

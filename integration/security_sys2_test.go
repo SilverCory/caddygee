@@ -3,7 +3,6 @@
 package integration_test
 
 import (
-	"encoding/json"
 	"fmt"
 	"net"
 	"net/http"
@@ -20,9 +19,7 @@ import (
 
 // ── Fixtures ──────────────────────────────────────────────────────────────────
 
-// sys2GCS is the harness's fake GCS behind a server whose object listings
-// carry timeCreated, as real GCS listings do. Path ownership is decided by
-// creation time, which the plain fake leaves out of listings.
+// sys2GCS is a fake GCS bucket several gateway instances can share.
 type sys2GCS struct {
 	fake *fakeGCS
 	host string
@@ -32,30 +29,7 @@ func newSys2GCS(t *testing.T) *sys2GCS {
 	t.Helper()
 	f := newFakeGCS(t)
 	t.Cleanup(f.Close)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		rest, isJSON := strings.CutPrefix(r.URL.Path, "/storage/v1/b/")
-		bucket, tail, _ := strings.Cut(rest, "/")
-		if !isJSON || r.Method != http.MethodGet || tail != "o" {
-			f.handle(w, r)
-			return
-		}
-		rec := httptest.NewRecorder()
-		f.handle(rec, r)
-		var list gcsListResponse
-		if err := json.Unmarshal(rec.Body.Bytes(), &list); err != nil {
-			http.Error(w, err.Error(), http.StatusInternalServerError)
-			return
-		}
-		f.mu.RLock()
-		for i := range list.Items {
-			list.Items[i].TimeCreated = f.created[bucket+"/"+list.Items[i].Name].UTC().Format(time.RFC3339Nano)
-		}
-		f.mu.RUnlock()
-		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(list)
-	}))
-	t.Cleanup(srv.Close)
-	return &sys2GCS{fake: f, host: strings.TrimPrefix(srv.URL, "http://")}
+	return &sys2GCS{fake: f, host: strings.TrimPrefix(f.URL(), "http://")}
 }
 
 // sys2StartOn starts a gateway instance on the shared bucket g, syncing every
@@ -296,7 +270,6 @@ func TestSecurity_SYS2_HostileTenantIsolation(t *testing.T) {
 // object a new creation time, so the instances disagree, and the victim's own
 // routine redeploy hands its path to the attacker for good.
 func TestSecurity_SRV15_RedeployCannotTakePathAcrossInstances(t *testing.T) {
-	securitytest.Open(t, "SRV-15")
 	g := newSys2GCS(t)
 	gw1 := sys2StartOn(t, g)
 	gw2 := sys2StartOn(t, g)
