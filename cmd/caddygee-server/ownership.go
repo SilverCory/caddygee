@@ -2,6 +2,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"regexp"
@@ -302,6 +303,9 @@ type fragmentPlan struct {
 	served   map[string]fragmentClaims // object name → the prefixes and audiences it owns
 	rejected map[string]string         // object name → why it isn't served
 	order    []storedFragment          // fragments by their oldest claim
+	// incomplete is set when a check gave no verdict, such as a caddy
+	// timeout. Such a plan mustn't be served: it would free that fragment's paths.
+	incomplete error
 }
 
 // planFragments checks every fragment against the policy and path ownership.
@@ -319,10 +323,19 @@ func (s *deployServer) planFragments(frags []storedFragment) fragmentPlan {
 	}
 	var entries []entry
 	oldest := make([]time.Time, len(frags))
+	contents := make([]string, len(frags))
+	for i, f := range frags {
+		contents[i] = f.content
+	}
+	checked := s.checkFragments(contents)
 	for i, f := range frags {
 		oldest[i] = f.created
-		claims, err := s.checkFragment(f.content)
+		r := checked[hashOf(f.content)]
+		claims, err := r.claims, r.err
 		if err != nil {
+			if !isPolicyErr(err) && plan.incomplete == nil {
+				plan.incomplete = fmt.Errorf("checking %s: %w", f.name, err)
+			}
 			plan.rejected[f.name] = err.Error()
 			continue
 		}
@@ -449,39 +462,130 @@ func wrapFragment(matcher, project string, claims []pathClaim, fragment string) 
 // upgrade made a module stricter then can't stop new instances starting or
 // every deploy passing (SRV-06). It keeps its paths, so another project can't
 // take them while it's broken.
+//
+// It adds fragments in groups, halving a group that doesn't load, so finding
+// k failing fragments among n takes about 2·k·log2(n) validations rather than
+// n. The last result is reused while the served fragments don't change, so a
+// sync after a deploy on the same instance validates nothing.
 func (s *deployServer) mergeLoadable(plan *fragmentPlan) (string, error) {
-	merged, err := mergeFragmentMap(plan.servedFragments(), s.mergeOptions())
+	if plan.incomplete != nil {
+		return "", plan.incomplete
+	}
+	key, err := s.loadableKey(plan.servedFragments())
 	if err != nil {
 		return "", err
 	}
-	if err := s.validateCaddyfile(merged); err == nil {
-		return merged, nil
+	if r, ok := s.cachedLoadable(key); ok {
+		for name, reason := range r.rejected {
+			delete(plan.served, name)
+			plan.rejected[name] = reason
+		}
+		return r.merged, nil
 	}
+
 	candidates := plan.served
-	plan.served = map[string]fragmentClaims{}
+	var names []string
 	for _, f := range plan.order {
-		claims, ok := candidates[f.name]
-		if !ok {
-			continue
-		}
-		plan.served[f.name] = claims
-		trial, err := mergeFragmentMap(plan.servedFragments(), s.mergeOptions())
-		if err == nil {
-			err = s.validateCaddyfile(trial)
-		}
-		if err != nil {
-			delete(plan.served, f.name)
-			plan.rejected[f.name] = "fragment not allowed: Caddy can't load it: " + lastLine(err.Error())
+		if _, ok := candidates[f.name]; ok {
+			names = append(names, f.name)
 		}
 	}
-	merged, err = mergeFragmentMap(plan.servedFragments(), s.mergeOptions())
+	plan.served = map[string]fragmentClaims{}
+	dropped := map[string]string{}
+	merged := ""
+	baseChecked := false
+
+	var add func(group []string) error
+	add = func(group []string) error {
+		for _, n := range group {
+			plan.served[n] = candidates[n]
+		}
+		trial, err := mergeFragmentMap(plan.servedFragments(), s.mergeOptions())
+		if err != nil {
+			return err
+		}
+		verr := s.validateCaddyfile(trial)
+		if verr == nil {
+			merged = trial
+			return nil
+		}
+		if errors.Is(verr, errCaddyIncomplete) {
+			return verr
+		}
+		for _, n := range group {
+			delete(plan.served, n)
+		}
+		if !baseChecked {
+			baseChecked = true
+			if err := s.loadsWith(nil); err != nil {
+				return fmt.Errorf("the config without the failing fragments still doesn't load: %w", err)
+			}
+		}
+		if len(group) <= 1 {
+			for _, n := range group {
+				dropped[n] = "fragment not allowed: Caddy can't load it: " + lastLine(verr.Error())
+			}
+			return nil
+		}
+		mid := len(group) / 2
+		if err := add(group[:mid]); err != nil {
+			return err
+		}
+		return add(group[mid:])
+	}
+	if err := add(names); err != nil {
+		plan.served = candidates
+		return "", err
+	}
+	if merged == "" {
+		// Every fragment was dropped; the base config loaded in loadsWith.
+		if merged, err = mergeFragmentMap(plan.servedFragments(), s.mergeOptions()); err != nil {
+			return "", err
+		}
+	}
+	for name, reason := range dropped {
+		plan.rejected[name] = reason
+	}
+	s.storeLoadable(key, loadableResult{merged: merged, rejected: dropped})
+	return merged, nil
+}
+
+// loadsWith validates the config serving only the given fragments.
+func (s *deployServer) loadsWith(served map[string]fragmentClaims) error {
+	p := fragmentPlan{served: served}
+	cfg, err := mergeFragmentMap(p.servedFragments(), s.mergeOptions())
+	if err != nil {
+		return err
+	}
+	return s.validateCaddyfile(cfg)
+}
+
+type loadableResult struct {
+	merged   string
+	rejected map[string]string
+}
+
+func (s *deployServer) loadableKey(fragments map[string]string) (string, error) {
+	merged, err := mergeFragmentMap(fragments, s.mergeOptions())
 	if err != nil {
 		return "", err
 	}
-	if err := s.validateCaddyfile(merged); err != nil {
-		return "", fmt.Errorf("the config without the failing fragments still doesn't load: %w", err)
+	return hashOf(merged), nil
+}
+
+func (s *deployServer) cachedLoadable(key string) (loadableResult, bool) {
+	s.loadableMu.Lock()
+	defer s.loadableMu.Unlock()
+	if s.loadableKeyHash != key {
+		return loadableResult{}, false
 	}
-	return merged, nil
+	return s.loadableLast, true
+}
+
+func (s *deployServer) storeLoadable(key string, r loadableResult) {
+	s.loadableMu.Lock()
+	defer s.loadableMu.Unlock()
+	s.loadableKeyHash, s.loadableLast = key, r
 }
 
 // lastLine keeps the end of caddy's output, which holds the error.

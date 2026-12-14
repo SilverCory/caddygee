@@ -39,3 +39,14 @@ Limit gate 0 with a semaphore (a few concurrent checks per instance) and a per-c
 
 ## Related
 [SYS-12](SYS-12-mergeloadable-outlives-deploy-lock.md) measures the lock-TTL overrun: about N+4 validations per deploy with one stale fragment, past the 2-minute TTL at roughly 300 to 400 fragments on one CPU.
+
+## Progress
+Partly fixed on `security/review-2` with SRV-16:
+- Fragment checks run 4 at a time, and every `caddy adapt` or `validate` shares a per-process limit of 4 with a 30-second timeout. `TestSecurity_SRV17_ConcurrentPolicyChecksBounded` passes when run open.
+- The empty-site baseline is adapted once per process.
+- A check that times out or is killed is no longer cached as a rejection, and doesn't free the fragment's paths.
+
+Still open:
+- the policy cache is unbounded (`TestSecurity_SRV17_PolicyCacheBounded`)
+- a `caddy` run that exits with an error is still cached as a rejection (`TestSecurity_SRV17_TransientAdaptFailureNotCachedAsRejection`)
+- deploy lock TTL and renewal

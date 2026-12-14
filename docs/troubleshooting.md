@@ -125,6 +125,14 @@ Caddy failed to provision the merged config. The full error in `jsonPayload.msg`
 
 ---
 
+## `starting` responses with 503, or `/health` returns 503
+
+**Cause:** A new instance took longer than `COLD_START_TIMEOUT` to check the stored fragments, so Caddy started without tenant routes (logs say `checking the stored fragments is taking longer than COLD_START_TIMEOUT`). It loads them once the checks finish and logs `cold start: loaded the checked fragments`. See [Cold start](infrastructure.md#cold-start).
+
+**Fix:** Usually none; it clears on its own. If it lasts, look for `loading the checked fragments failed` in the logs. Configure an HTTP startup probe on `/health` so Cloud Run doesn't send requests to the instance meanwhile.
+
+---
+
 ## Requests return 400 with an empty body
 
 **Cause:** The request path contains an encoded slash, backslash or dot (`%2f`, `%5c`, `%2e`), a backslash, a control character, `.` or `..` segments, or `//`. The gateway rejects these before any route runs; see [Request paths the gateway rejects](infrastructure.md#request-paths-the-gateway-rejects).

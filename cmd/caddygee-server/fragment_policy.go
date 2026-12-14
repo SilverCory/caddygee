@@ -8,13 +8,11 @@ import (
 	"net"
 	"net/netip"
 	"net/url"
-	"os/exec"
 	"reflect"
 	"regexp"
 	"slices"
 	"strconv"
 	"strings"
-	"time"
 
 	"github.com/caddyserver/caddy/v2/caddyconfig/caddyfile"
 
@@ -116,13 +114,15 @@ func checkFragmentSource(fragment string) error {
 	return nil
 }
 
-// adaptJSON converts a Caddyfile to JSON without provisioning any module.
+// adaptJSON converts a Caddyfile to JSON without provisioning any module. An
+// error wrapping errCaddyIncomplete means caddy gave no verdict.
 func adaptJSON(caddyBin, content string) ([]byte, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	ctx, cancel := context.WithTimeout(context.Background(), caddyTimeout)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, caddyBin, "adapt", "--config", "-", "--adapter", "caddyfile")
-	cmd.Stdin = strings.NewReader(content)
-	out, err := cmd.Output()
+	out, _, err := runCaddy(ctx, caddyBin, content, "adapt", "--config", "-", "--adapter", "caddyfile")
+	if errors.Is(err, errCaddyIncomplete) {
+		return nil, err
+	}
 	if err != nil {
 		return nil, errors.New("caddy adapt failed")
 	}
@@ -611,16 +611,25 @@ type policyResult struct {
 }
 
 func (s *deployServer) evaluateFragment(fragment string) (fragmentClaims, error) {
+	if err := checkFragmentSize(fragment); err != nil {
+		return fragmentClaims{}, err
+	}
 	if err := checkFragmentSource(fragment); err != nil {
 		return fragmentClaims{}, err
 	}
-	base, err := adaptJSON(s.caddy(), fmt.Sprintf("%s {\n}\n", s.listenAddr))
+	base, err := s.baselineJSON()
 	if err != nil {
 		return fragmentClaims{}, fmt.Errorf("adapting the empty site block: %w", err)
 	}
 	frag, err := adaptJSON(s.caddy(), fmt.Sprintf("%s {\n%s\n}\n", s.listenAddr, fragment))
+	if errors.Is(err, errCaddyIncomplete) {
+		return fragmentClaims{}, fmt.Errorf("adapting the fragment: %w", err)
+	}
 	if err != nil {
 		return fragmentClaims{}, policyErr("fragment is not a valid Caddyfile")
+	}
+	if err := checkUpstreamCount(frag); err != nil {
+		return fragmentClaims{}, err
 	}
 	claims, err := checkFragmentConfig(frag, base, s.upstreams)
 	if err != nil {

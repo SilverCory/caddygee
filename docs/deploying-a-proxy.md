@@ -120,6 +120,7 @@ Every tenant's fragment is merged into the gateway's single site block, so the s
 | `js_callout` can't set `lib_dir` | It reads files from the gateway |
 | `verify_google_idtoken` can't set `forward_token` | The caller's token has the gateway's audience, so the upstream could replay it against `/deploy` or other proxies |
 | A route using `google_auth` proxies only to its audience's host, over `https`, with any `tls_server_name` naming that host. `google_auth` and `service_callout` audiences are http(s) URLs and can't be the gateway's own `CADDYGEE_AUDIENCE`, in any spelling | The gateway's ID token authenticates as the gateway. The transport adds it only for the audience's host over verified TLS, so these routes would fail at runtime; a token for the gateway's audience would reach every tenant's routes |
+| At most 1 MiB, 20,000 tokens, 200 top-level routes and 100 upstreams (`reverse_proxy` upstreams, `service_callout` targets and `verify_jwt` JWKS URLs) | Every instance checks every stored fragment at cold start and on each sync, so one fragment's size sets how long that takes for every tenant. Split a larger proxy into several fragments |
 
 Stored fragments are checked again on every instance at cold start and on each sync. One that fails is left out of the running config, and the server logs a warning naming it.
 

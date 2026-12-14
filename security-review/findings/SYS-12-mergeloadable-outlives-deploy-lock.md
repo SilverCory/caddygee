@@ -28,3 +28,6 @@ Cache loadability per fragment hash and release, and find failing fragments by v
 
 ## Related
 [SRV-17](SRV-17-deploy-path-resource-limits.md) names the same lock-TTL overrun among other deploy-path limits; this finding measures it.
+
+## Progress
+Partly fixed on `security/review-2` with SRV-16. `mergeLoadable` finds unloadable fragments by halving the set (about 2·k·log2 n validations for k bad fragments) and reuses its result while the served fragments are unchanged. `TestSecurity_SYS12_DeployWorkUnderLockDoesNotGrowWithBucket` passes when run open: 9 validations with 5 fragments, 13 with 25. Still open: renewing the deploy lock, or checking the bucket generation before writing, and a per-project fragment limit.

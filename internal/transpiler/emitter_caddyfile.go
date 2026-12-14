@@ -69,11 +69,15 @@ func cloudRunServerDirectives(opts Options) string {
 	if deploy == "" {
 		deploy = "127.0.0.1:9090"
 	}
+	health := "200"
+	if opts.Starting {
+		health = "503"
+	}
 	return `
 	access_log
 	reject_ambiguous_path
 	handle /health {
-		respond 200
+		respond ` + health + `
 	}
 	handle /deploy {
 		reverse_proxy ` + deploy + `
