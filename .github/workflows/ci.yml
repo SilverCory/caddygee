@@ -153,7 +153,8 @@ jobs:
           PKG: ${{ matrix.pkg }}
           TARGET: ${{ matrix.target }}
         run: |
-          go test "$PKG" -list "^${TARGET}\$" | grep -qx "$TARGET" || { echo "::error::no fuzz target $TARGET in $PKG"; exit 1; }
+          list=$(go test "$PKG" -list "^${TARGET}\$")
+          grep -qx "$TARGET" <<<"$list" || { echo "::error::no fuzz target $TARGET in $PKG"; exit 1; }
           go test "$PKG" -run '^$' -fuzz "^${TARGET}\$" -fuzztime 60s
 
       - name: upload failing input
