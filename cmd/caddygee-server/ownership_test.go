@@ -16,15 +16,21 @@ func TestClaimOf(t *testing.T) {
 		"/orders/*":    "/orders",
 		"/Orders/List": "/orders/list",
 		"/orders*":     "/orders*",
+		"/orders-v2*":  "/orders-v2*",
+		"/a.b/~c_d":    "/a.b/~c_d",
 	} {
 		c, ok := claimOf(in)
 		if !ok || c.String() != want {
 			t.Errorf("claimOf(%q) = %q, %v; want %q", in, c, ok, want)
 		}
 	}
-	for _, in := range []string{"/", "/*", "*", "orders", "/a/*/b", "//*"} {
+	for _, in := range []string{
+		"/", "/*", "*", "orders", "/a/*/b", "//*", "/orders//", "/orders/**", "*/orders",
+		"/[o]rders", "/order?", "/x\\y", "/a%2fb", "/ord%65rs", "/a//b", "/./orders", "/x/../orders",
+		"/Key", "/ordérs", "/orders x", "/{x}",
+	} {
 		if c, ok := claimOf(in); ok {
-			t.Errorf("claimOf(%q) = %q; want it rejected as too broad", in, c)
+			t.Errorf("claimOf(%q) = %q; want it rejected", in, c)
 		}
 	}
 }

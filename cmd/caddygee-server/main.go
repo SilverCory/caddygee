@@ -310,7 +310,11 @@ func (s *deployServer) handleDeploy(w http.ResponseWriter, r *http.Request) {
 
 	// --- Gate 0: the fragment policy ---
 	if fragment != nil {
-		if _, err := s.checkFragment(*fragment); err != nil {
+		claims, err := s.checkFragment(*fragment)
+		if err == nil {
+			err = checkClaimsSize(claims)
+		}
+		if err != nil {
 			log.Printf("gate0 policy rejected %s: %v", objName, err)
 			if isPolicyErr(err) {
 				http.Error(w, err.Error(), http.StatusBadRequest)
@@ -346,7 +350,7 @@ func (s *deployServer) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	defer unlock()
 
 	// --- Gate 2: validate merged config ---
-	merged, err := s.buildMergedCaddyfile(ctx, objName, fragment)
+	merged, claimed, err := s.buildMergedCaddyfile(ctx, objName, fragment)
 	if errors.Is(err, errFragmentNotFound) {
 		http.Error(w, "fragment not found", http.StatusNotFound)
 		return
@@ -379,7 +383,7 @@ func (s *deployServer) handleDeploy(w http.ResponseWriter, r *http.Request) {
 	// failed deploy. Clearing the fingerprint makes the next sync put this
 	// instance back in step with the bucket.
 	if fragment != nil {
-		err = s.putGCS(ctx, objName, []byte(*fragment))
+		err = s.putGCS(ctx, objName, []byte(*fragment), claimed)
 	} else {
 		err = s.gcs.Bucket(s.bucket).Object(objName).Delete(ctx)
 	}
@@ -589,57 +593,63 @@ func (s *deployServer) validateCaddyfile(content string) error {
 }
 
 // buildMergedCaddyfile merges the bucket's fragments with the fragment for
-// objName replaced by newFragment, or removed when newFragment is nil.
-func (s *deployServer) buildMergedCaddyfile(ctx context.Context, objName string, newFragment *string) (string, error) {
+// objName replaced by newFragment, or removed when newFragment is nil. For a
+// new fragment it also returns when each of its claims was made, to store
+// with it (claimsMetadataKey).
+func (s *deployServer) buildMergedCaddyfile(ctx context.Context, objName string, newFragment *string) (string, map[string]time.Time, error) {
 	attrs, err := s.listFragmentAttrs(ctx)
 	if err != nil {
-		return "", fmt.Errorf("listing GCS fragments: %w", err)
+		return "", nil, fmt.Errorf("listing GCS fragments: %w", err)
 	}
 	fragments, err := s.readFragments(ctx, attrs)
 	if err != nil {
-		return "", fmt.Errorf("reading GCS fragments: %w", err)
+		return "", nil, fmt.Errorf("reading GCS fragments: %w", err)
 	}
 	stored := storedFragments(attrs, fragments)
 	var updated []storedFragment
 	found := false
 	for _, f := range stored {
-		if f.name != objName {
-			updated = append(updated, f)
+		if f.name == objName {
+			found = true
 			continue
 		}
-		found = true
-		if newFragment != nil {
-			// A redeploy keeps the object's age, so its owner keeps its paths.
-			f.content = *newFragment
-			updated = append(updated, f)
-		}
+		updated = append(updated, f)
 	}
 	if newFragment == nil && !found {
-		return "", errFragmentNotFound
+		return "", nil, errFragmentNotFound
 	}
-	if newFragment != nil && !found {
-		updated = append(updated, storedFragment{name: objName, content: *newFragment, created: time.Now()})
+	var claimed map[string]time.Time
+	if newFragment != nil {
+		claims, err := s.checkFragment(*newFragment)
+		if err != nil {
+			return "", nil, err
+		}
+		project, _, _ := strings.Cut(objName, "/")
+		claimed = s.claimTimes(project, claims, stored, time.Now())
+		f := storedFragment{name: objName, content: *newFragment, claimed: claimed}
+		f.created = f.latest()
+		updated = append(updated, f)
 	}
 
 	plan := s.planFragments(updated)
 	if newFragment != nil {
 		if reason, ok := plan.rejected[objName]; ok {
-			return "", &errPolicy{reason: strings.TrimPrefix(reason, "fragment not allowed: ")}
+			return "", nil, &errPolicy{reason: strings.TrimPrefix(reason, "fragment not allowed: ")}
 		}
 	}
 	// Other fragments that no longer load are left out, as at cold start, so
 	// they don't block this deploy.
 	merged, err := s.mergeLoadable(&plan)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if newFragment != nil {
 		if reason, ok := plan.rejected[objName]; ok {
-			return "", fmt.Errorf("%w: %s", errNotLoadable, reason)
+			return "", nil, fmt.Errorf("%w: %s", errNotLoadable, reason)
 		}
 	}
 	plan.logRejected(log.Printf)
-	return merged, nil
+	return merged, claimed, nil
 }
 
 var (
@@ -731,12 +741,13 @@ func (s *deployServer) caddyLoad(caddyfile string) error {
 	return nil
 }
 
-// putGCS writes content to gs://<bucket>/<objName>.
-func (s *deployServer) putGCS(ctx context.Context, objName string, content []byte) error {
+// putGCS writes content to gs://<bucket>/<objName>, with its claim times.
+func (s *deployServer) putGCS(ctx context.Context, objName string, content []byte, claimed map[string]time.Time) error {
 	wc := s.gcs.Bucket(s.bucket).Object(objName).NewWriter(ctx)
 	wc.ContentType = "text/plain"
 	wc.Metadata = map[string]string{
-		"updated": time.Now().UTC().Format(time.RFC3339),
+		"updated":         time.Now().UTC().Format(time.RFC3339),
+		claimsMetadataKey: encodeClaimTimes(claimed),
 	}
 	if _, err := wc.Write(content); err != nil {
 		wc.Close()

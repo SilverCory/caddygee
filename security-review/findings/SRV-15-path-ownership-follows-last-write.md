@@ -9,7 +9,7 @@
 | Affects | release |
 | Attacker | tenant with deploy rights |
 | CWE | CWE-367 Time-of-check Time-of-use Race Condition |
-| Status | Open |
+| Status | Fixed on release (each claim's time is recorded in the fragment object's caddygee-claimed-at metadata, carried forward on redeploy, and ownership is decided per claim from it, not from timeCreated) |
 
 ## Summary
 This bypasses the SRV-02 fix. When two stored fragments claim the same path, the one whose object is older wins (`planFragments`). The age is `ObjectAttrs.Created`, and GCS gives every overwrite a new generation with a new `timeCreated`. The code assumes the opposite ("A redeploy keeps the object's age", `main.go:612`). A tenant can store a fragment claiming another tenant's paths, and the owner's next routine redeploy hands the paths to the attacker everywhere.
