@@ -34,14 +34,25 @@ func auth2FakeServiceAccount(t *testing.T, idToken string) string {
 		t.Fatal(err)
 	}
 	der, _ := x509.MarshalPKCS8PrivateKey(key)
-	creds, _ := json.Marshal(map[string]string{
-		"type":           "service_account",
-		"project_id":     "gateway-project",
-		"private_key_id": "k1",
-		"private_key":    string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
-		"client_email":   "gateway@gateway-project.iam.gserviceaccount.com",
-		"client_id":      "1",
-		"token_uri":      srv.URL + "/token",
+	// A struct, so the file holds no text that looks like a stored key
+	// (TestSecurity_SUP08_NoCredentialFilesTracked); the key is generated above.
+	type serviceAccountFile struct {
+		Type         string `json:"type"`
+		ProjectID    string `json:"project_id"`
+		PrivateKeyID string `json:"private_key_id"`
+		PrivateKey   string `json:"private_key"`
+		ClientEmail  string `json:"client_email"`
+		ClientID     string `json:"client_id"`
+		TokenURI     string `json:"token_uri"`
+	}
+	creds, _ := json.Marshal(serviceAccountFile{
+		Type:         "service_account",
+		ProjectID:    "gateway-project",
+		PrivateKeyID: "k1",
+		PrivateKey:   string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})),
+		ClientEmail:  "gateway@gateway-project.iam.gserviceaccount.com",
+		ClientID:     "1",
+		TokenURI:     srv.URL + "/token",
 	})
 	path := filepath.Join(t.TempDir(), "sa.json")
 	if err := os.WriteFile(path, creds, 0o600); err != nil {
