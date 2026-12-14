@@ -2,6 +2,8 @@ package apigeecompat
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"net/http"
 	"strconv"
@@ -15,8 +17,6 @@ import (
 	"github.com/caddyserver/caddy/v2/caddyconfig/httpcaddyfile"
 	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
 	"go.uber.org/zap"
-	"google.golang.org/grpc/codes"
-	"google.golang.org/grpc/status"
 )
 
 func init() {
@@ -63,6 +63,10 @@ type Quota struct {
 	// IdentifierRef is the flow variable name used as the per-key identifier.
 	// If empty or the variable resolves to "", the quota is applied globally.
 	IdentifierRef string `json:"identifier_ref,omitempty"`
+
+	// PolicyName is the Apigee policy name. With the owning project, it keeps
+	// this policy's counters apart from every other quota on the gateway.
+	PolicyName string `json:"policy_name,omitempty"`
 
 	// Collection is the Firestore collection name for quota counters (default: "quotas").
 	Collection string `json:"collection,omitempty"`
@@ -153,14 +157,21 @@ func (q *Quota) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp
 	var exceeded bool
 	var err error
 	if q.fsClient != nil {
-		exceeded, err = q.checkFirestore(r.Context(), id, limit, interval)
+		// A client that disconnects mid-check still counts against the quota.
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), quotaCheckTimeout)
+		exceeded, err = q.checkFirestore(ctx, q.counterKey(tenantProject(r), id), limit, interval)
+		cancel()
 		if err != nil {
-			q.logger.Error("quota: Firestore check failed, falling back to pass-through",
-				zap.Error(err))
-			return next.ServeHTTP(w, r)
+			// Passing the request through would let a client exceed the quota
+			// whenever Firestore errors.
+			q.logger.Error("quota: Firestore check failed, rejecting the request", zap.Error(err))
+			w.Header().Set("Content-Type", "application/json")
+			w.WriteHeader(http.StatusServiceUnavailable)
+			fmt.Fprint(w, `{"fault":{"faultstring":"Quota check unavailable","detail":{"errorcode":"policies.ratelimit.QuotaUnavailable"}}}`)
+			return nil
 		}
 	} else {
-		exceeded = q.checkMemory(id, limit, interval)
+		exceeded = q.checkMemory(q.counterKey(tenantProject(r), id), limit, interval)
 	}
 
 	if exceeded {
@@ -183,48 +194,34 @@ func (q *Quota) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp
 	return next.ServeHTTP(w, r)
 }
 
-// checkFirestore increments the quota counter in Firestore atomically.
-// Returns true if the quota is exceeded.
+const quotaCheckTimeout = 5 * time.Second
+
+// checkFirestore counts this request and reports whether the quota is
+// exceeded.
+//
+// A transaction on one counter document aborts under contention; an
+// increment doesn't. The count read afterwards includes this request's
+// increment and possibly later ones, never fewer, so at most limit requests
+// in a window see a count within the limit. Near the limit, concurrent
+// requests may all be rejected.
 func (q *Quota) checkFirestore(ctx context.Context, id string, limit, intervalSecs int) (bool, error) {
-	now := time.Now()
-	window := now.Truncate(time.Duration(intervalSecs) * time.Second)
-	docID := fmt.Sprintf("%s_%d", sanitizeDocID(id), window.Unix())
-	ref := q.fsClient.Collection(q.Collection).Doc(docID)
+	window := time.Now().Truncate(time.Duration(intervalSecs) * time.Second)
+	ref := q.fsClient.Collection(q.Collection).Doc(fmt.Sprintf("%s_%d", id, window.Unix()))
 
-	var count int64
-	err := q.fsClient.RunTransaction(ctx, func(ctx context.Context, tx *firestore.Transaction) error {
-		snap, err := tx.Get(ref)
-		if err != nil && status.Code(err) != codes.NotFound {
-			return err
-		}
-
-		windowEnd := window.Add(time.Duration(intervalSecs) * time.Second)
-		if status.Code(err) == codes.NotFound || snap == nil {
-			count = 1
-			return tx.Set(ref, map[string]interface{}{
-				"count":      count,
-				"window_end": windowEnd,
-			})
-		}
-
-		var data struct {
-			Count     int64     `firestore:"count"`
-			WindowEnd time.Time `firestore:"window_end"`
-		}
-		if err := snap.DataTo(&data); err != nil {
-			count = 1
-			return tx.Set(ref, map[string]interface{}{
-				"count":      count,
-				"window_end": windowEnd,
-			})
-		}
-		count = data.Count + 1
-		return tx.Update(ref, []firestore.Update{
-			{Path: "count", Value: count},
-		})
-	})
+	_, err := ref.Set(ctx, map[string]any{
+		"count":      firestore.Increment(1),
+		"window_end": window.Add(time.Duration(intervalSecs) * time.Second),
+	}, firestore.MergeAll)
 	if err != nil {
 		return false, err
+	}
+	snap, err := ref.Get(ctx)
+	if err != nil {
+		return false, err
+	}
+	count, ok := snap.Data()["count"].(int64)
+	if !ok {
+		return false, fmt.Errorf("quotas/%s: count is %T, not an integer", ref.ID, snap.Data()["count"])
 	}
 	return count > int64(limit), nil
 }
@@ -299,11 +296,11 @@ func parseQuotaCaddyfile(h httpcaddyfile.Helper) (caddyhttp.MiddlewareHandler, e
 					return nil, h.ArgErr()
 				}
 				q.IdentifierRef = h.Val()
-			case "collection":
+			case "policy_name":
 				if !h.NextArg() {
 					return nil, h.ArgErr()
 				}
-				q.Collection = h.Val()
+				q.PolicyName = h.Val()
 			default:
 				return nil, h.Errf("unrecognised subdirective %q", h.Val())
 			}
@@ -322,3 +319,14 @@ var (
 
 // UnmarshalCaddyfile satisfies the interface.
 func (q *Quota) UnmarshalCaddyfile(d *caddyfile.Dispenser) error { return nil }
+
+// counterKey identifies one counter: the owning project, this policy and the
+// identifier. It is hashed so identifiers that differ only in characters
+// Firestore document IDs can't hold don't share a counter.
+func (q *Quota) counterKey(project, id string) string {
+	sum := sha256.Sum256([]byte(strings.Join([]string{
+		project, q.PolicyName, strconv.Itoa(q.Allow), q.LimitRef,
+		strconv.Itoa(q.Interval), q.IntervalRef, q.IdentifierRef, id,
+	}, "\x00")))
+	return hex.EncodeToString(sum[:])
+}

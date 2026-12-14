@@ -2,7 +2,7 @@
 
 ## Context
 
-caddygee already handles outbound auth to Cloud Run backends via `google_auth` (injects a Google OIDC ID token before `reverse_proxy`). The missing pieces for a full mesh are:
+caddygee already handles outbound auth to Cloud Run backends via `google_auth`: the gateway's `reverse_proxy` transport adds a Google OIDC ID token when it sends to the audience's host over verified HTTPS (see [`google_auth`](policies.md#google_auth)). The missing pieces for a full mesh are:
 
 1. **Inbound**: no module to verify incoming Google OIDC tokens from other Cloud Run services — `verify_jwt` handles generic JWTs but has no Google-specific wiring.
 2. **Callout auth**: `service_callout` makes HTTP sub-requests but cannot attach an OIDC token, so service-to-service callouts are unauthenticated.
@@ -27,9 +27,10 @@ type VerifyGoogleIDToken struct {
     PolicyName string `json:"policy_name"`
     // Audience is this service's own Cloud Run URL — the expected `aud` claim.
     Audience string `json:"audience"`
-    // AllowedEmails, if non-empty, is an allowlist of service account emails.
-    // When empty, any Google-issued token with the right audience is accepted.
+    // AllowedEmails is the required allowlist of caller emails, exact or *@<domain>.
     AllowedEmails []string `json:"allowed_emails,omitempty"`
+    // ForwardToken keeps the verified token in Authorization for the upstream.
+    ForwardToken bool `json:"forward_token,omitempty"`
 
     logger *zap.Logger
 }
@@ -45,9 +46,10 @@ verify_google_idtoken {
 ```
 
 **How it works:**
-- Extracts Bearer token from `Authorization` header (reuses `extractBearer()` from `verify_jwt.go`)
+- Extracts the Bearer token from the `Authorization` header (`singleBearer()` in `verify_jwt.go`); more than one header or token gets 401
 - Calls `idtoken.Validate(ctx, token, audience)` — handles JWKS fetch, caching, signature, expiry, issuer, and audience in one call. No manual JWKS code needed.
-- If `AllowedEmails` is set, checks `payload.Claims["email"]` against the list; rejects with 403 if not found.
+- Checks `payload.Claims["email"]` against `AllowedEmails`, case-insensitively; rejects with 403 if not found. An empty allowlist fails `Provision`
+- Removes the `Authorization` header before calling the next handler, unless `forward_token` is set, so upstreams can't replay a token whose audience is the gateway
 - On success, stores into FlowState: `google_idtoken.<policy>.email`, `google_idtoken.<policy>.sub`, `google_idtoken.<policy>.hd`
 - On failure: 401 with `{"error":"unauthorized"}`
 
@@ -87,7 +89,7 @@ type ServiceCallout struct {
 
 **In `Provision`:** when `Audience != ""`, call `idtoken.NewTokenSource(context.Background(), s.Audience)` and store as `s.tokenSource`.
 
-**In `ServeHTTP`:** before `s.client.Do(req)`, if `s.tokenSource != nil`, call `tok, err := s.tokenSource.Token()` and set `req.Header.Set("Authorization", "Bearer "+tok.AccessToken)`.
+**Sending:** the callout client's transport is wrapped in `idtokenbind.Transport`, which adds the `Authorization` header to each request it sends, only to the audience's host over verified HTTPS. The flow state and the request `ServeHTTP` builds never hold the token, and a redirect to another host fails the callout.
 
 **In `parseServiceCalloutCaddyfile`:** add `case "audience":` subdirective.
 
@@ -172,7 +174,7 @@ route /api/* {
 }
 ```
 
-**Existing `google_auth` pattern for `reverse_proxy` targets is unchanged:**
+**Existing `google_auth` pattern for `reverse_proxy` targets.** The upstream must be the audience's host over `https`. Handlers and later routes never see the token, and a request carrying it to any other host, over plain HTTP or with `tls_insecure_skip_verify` is refused:
 ```caddyfile
 route /api/* {
     flow_state

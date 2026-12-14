@@ -90,19 +90,22 @@ func buildBinaries(t *testing.T) {
 //   - POST /upload/storage/v1/b/{bucket}/o?uploadType=multipart — upload
 //   - DELETE /storage/v1/b/{bucket}/o/{name} — delete
 //
-// Every write bumps the object's generation, as real GCS does; the config
-// sync loop relies on generations to notice changes.
+// Every write is a new generation with a new timeCreated and the custom
+// metadata sent with it, as in real GCS. The config sync loop relies on
+// generations to notice changes, and path ownership on the metadata.
 type fakeGCS struct {
 	mu      sync.RWMutex
 	objects map[string][]byte // key: "bucket/name"
 	gens    map[string]int64  // key: "bucket/name"
+	created map[string]time.Time
+	meta    map[string]map[string]string
 	nextGen int64
 	srv     *httptest.Server
 	t       *testing.T
 }
 
 func newFakeGCS(t *testing.T) *fakeGCS {
-	f := &fakeGCS{objects: make(map[string][]byte), gens: make(map[string]int64), t: t}
+	f := &fakeGCS{objects: make(map[string][]byte), gens: make(map[string]int64), created: make(map[string]time.Time), meta: make(map[string]map[string]string), t: t}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/", f.handle)
 	f.srv = httptest.NewServer(mux)
@@ -116,24 +119,55 @@ func (f *fakeGCS) Close() { f.srv.Close() }
 // Put stores an object directly (used to pre-seed the bucket).
 func (f *fakeGCS) Put(bucket, name, content string) {
 	f.mu.Lock()
-	f.store(bucket+"/"+name, []byte(content))
+	f.store(bucket+"/"+name, []byte(content), nil)
+	f.mu.Unlock()
+}
+
+// PutCreated stores an object with the given creation time.
+func (f *fakeGCS) PutCreated(bucket, name, content string, created time.Time) {
+	f.mu.Lock()
+	f.store(bucket+"/"+name, []byte(content), nil)
+	f.created[bucket+"/"+name] = created
 	f.mu.Unlock()
 }
 
 // Delete removes an object directly (simulates another instance deleting it).
 func (f *fakeGCS) Delete(bucket, name string) {
 	f.mu.Lock()
-	delete(f.objects, bucket+"/"+name)
-	delete(f.gens, bucket+"/"+name)
+	f.remove(bucket + "/" + name)
 	f.mu.Unlock()
 }
 
 // store writes an object and assigns it a new generation. Caller holds f.mu.
-func (f *fakeGCS) store(key string, content []byte) int64 {
+func (f *fakeGCS) store(key string, content []byte, meta map[string]string) int64 {
 	f.nextGen++
 	f.objects[key] = content
 	f.gens[key] = f.nextGen
+	f.created[key] = time.Now()
+	f.meta[key] = meta
 	return f.nextGen
+}
+
+// remove deletes an object. Caller holds f.mu.
+func (f *fakeGCS) remove(key string) {
+	delete(f.objects, key)
+	delete(f.gens, key)
+	delete(f.created, key)
+	delete(f.meta, key)
+}
+
+// object describes an object. Caller holds f.mu.
+func (f *fakeGCS) object(bucket, name string) gcsObject {
+	key := bucket + "/" + name
+	return gcsObject{
+		Kind:        "storage#object",
+		Name:        name,
+		Bucket:      bucket,
+		Size:        fmt.Sprint(len(f.objects[key])),
+		Generation:  fmt.Sprint(f.gens[key]),
+		TimeCreated: f.created[key].UTC().Format(time.RFC3339Nano),
+		Metadata:    f.meta[key],
+	}
 }
 
 // Get retrieves an object directly (used for assertions).
@@ -192,7 +226,7 @@ func (f *fakeGCS) handle(w http.ResponseWriter, r *http.Request) {
 			name = decoded
 		}
 		if r.Method == http.MethodDelete {
-			f.handleDelete(w, bucket, name)
+			f.handleDelete(w, r, bucket, name)
 		} else if r.URL.Query().Get("alt") == "media" {
 			f.handleDownload(w, r, bucket, name)
 		} else {
@@ -209,11 +243,13 @@ func (f *fakeGCS) handleBucket(w http.ResponseWriter, _ *http.Request, bucket st
 }
 
 type gcsObject struct {
-	Kind       string `json:"kind"`
-	Name       string `json:"name"`
-	Bucket     string `json:"bucket"`
-	Size       string `json:"size"`
-	Generation string `json:"generation,omitempty"`
+	Kind        string            `json:"kind"`
+	Name        string            `json:"name"`
+	Bucket      string            `json:"bucket"`
+	Size        string            `json:"size"`
+	Generation  string            `json:"generation,omitempty"`
+	TimeCreated string            `json:"timeCreated,omitempty"`
+	Metadata    map[string]string `json:"metadata,omitempty"`
 }
 
 type gcsListResponse struct {
@@ -225,7 +261,7 @@ func (f *fakeGCS) handleList(w http.ResponseWriter, r *http.Request, bucket stri
 	prefix := r.URL.Query().Get("prefix")
 	f.mu.RLock()
 	var items []gcsObject
-	for key, val := range f.objects {
+	for key := range f.objects {
 		pfx := bucket + "/"
 		if !strings.HasPrefix(key, pfx) {
 			continue
@@ -234,13 +270,7 @@ func (f *fakeGCS) handleList(w http.ResponseWriter, r *http.Request, bucket stri
 		if prefix != "" && !strings.HasPrefix(name, prefix) {
 			continue
 		}
-		items = append(items, gcsObject{
-			Kind:       "storage#object",
-			Name:       name,
-			Bucket:     bucket,
-			Size:       fmt.Sprint(len(val)),
-			Generation: fmt.Sprint(f.gens[key]),
-		})
+		items = append(items, f.object(bucket, name))
 	}
 	f.mu.RUnlock()
 	resp := gcsListResponse{Kind: "storage#objects", Items: items}
@@ -250,14 +280,13 @@ func (f *fakeGCS) handleList(w http.ResponseWriter, r *http.Request, bucket stri
 
 func (f *fakeGCS) handleMetadata(w http.ResponseWriter, _ *http.Request, bucket, name string) {
 	f.mu.RLock()
-	val, ok := f.objects[bucket+"/"+name]
-	gen := f.gens[bucket+"/"+name]
+	_, ok := f.objects[bucket+"/"+name]
+	obj := f.object(bucket, name)
 	f.mu.RUnlock()
 	if !ok {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
-	obj := gcsObject{Kind: "storage#object", Name: name, Bucket: bucket, Size: fmt.Sprint(len(val)), Generation: fmt.Sprint(gen)}
 	w.Header().Set("Content-Type", "application/json")
 	json.NewEncoder(w).Encode(obj)
 }
@@ -281,6 +310,7 @@ func (f *fakeGCS) handleUpload(w http.ResponseWriter, r *http.Request, rest stri
 
 	uploadType := r.URL.Query().Get("uploadType")
 	var content []byte
+	var custom map[string]string
 
 	switch uploadType {
 	case "multipart":
@@ -298,7 +328,8 @@ func (f *fakeGCS) handleUpload(w http.ResponseWriter, r *http.Request, rest stri
 			return
 		}
 		var meta struct {
-			Name string `json:"name"`
+			Name     string            `json:"name"`
+			Metadata map[string]string `json:"metadata"`
 		}
 		if err := json.NewDecoder(metaPart).Decode(&meta); err != nil {
 			http.Error(w, "decoding metadata: "+err.Error(), http.StatusBadRequest)
@@ -307,6 +338,7 @@ func (f *fakeGCS) handleUpload(w http.ResponseWriter, r *http.Request, rest stri
 		if name == "" {
 			name = meta.Name
 		}
+		custom = meta.Metadata
 		// Second part: object body
 		dataPart, err := mr.NextPart()
 		if err != nil {
@@ -341,10 +373,15 @@ func (f *fakeGCS) handleUpload(w http.ResponseWriter, r *http.Request, rest stri
 	}
 
 	f.mu.Lock()
-	gen := f.store(bucket+"/"+name, content)
+	if !f.generationMatches(r, bucket+"/"+name) {
+		f.mu.Unlock()
+		http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+		return
+	}
+	f.store(bucket+"/"+name, content, custom)
+	obj := f.object(bucket, name)
 	f.mu.Unlock()
 
-	obj := gcsObject{Kind: "storage#object", Name: name, Bucket: bucket, Size: fmt.Sprint(len(content)), Generation: fmt.Sprint(gen)}
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	json.NewEncoder(w).Encode(obj)
@@ -421,6 +458,9 @@ func startGatewayWithOpts(t *testing.T, envName string, extraEnv []string) *gate
 		"CADDYGEE_STATIC_OUTBOUND_TOKEN=test-mesh-token",
 		"DEPLOY_PORT="+deployPort,
 		"CADDY_ADMIN=localhost:"+adminPort,
+		// Test upstreams run on 127.0.0.1, which the fragment policy rejects
+		// in production.
+		"CADDYGEE_TEST_ALLOW_LOOPBACK_UPSTREAMS=1",
 		"CADDY_BIN="+caddyBin,
 		"CADDYFILE_PATH="+caddyfilePath,
 		"LISTEN_ADDRESS=:"+caddyPort,
@@ -446,7 +486,7 @@ func startGatewayWithOpts(t *testing.T, envName string, extraEnv []string) *gate
 	}
 
 	// Start caddy with the generated Caddyfile.
-	caddyCmd := exec.Command(caddyBin, "run", "--config", caddyfilePath, "--adapter", "caddyfile")
+	caddyCmd := exec.Command(caddyBin, "run", "--config", caddyfilePath, "--adapter", "caddygee")
 	caddyCmd.Env = append(env, "CADDYFILE_PATH="+caddyfilePath)
 	caddyCmd.Dir = workDir
 	caddyLog := newTestLog(t, "[caddy] ")
@@ -793,15 +833,33 @@ func (l *testLog) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
-func (f *fakeGCS) handleDelete(w http.ResponseWriter, bucket, name string) {
+func (f *fakeGCS) handleDelete(w http.ResponseWriter, r *http.Request, bucket, name string) {
 	f.mu.Lock()
+	if !f.generationMatches(r, bucket+"/"+name) {
+		f.mu.Unlock()
+		http.Error(w, "precondition failed", http.StatusPreconditionFailed)
+		return
+	}
 	_, ok := f.objects[bucket+"/"+name]
-	delete(f.objects, bucket+"/"+name)
-	delete(f.gens, bucket+"/"+name)
+	f.remove(bucket + "/" + name)
 	f.mu.Unlock()
 	if !ok {
 		http.Error(w, "not found", http.StatusNotFound)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// generationMatches applies an ifGenerationMatch precondition; 0 means the
+// object must not exist. Caller holds f.mu.
+func (f *fakeGCS) generationMatches(r *http.Request, key string) bool {
+	raw := r.URL.Query().Get("ifGenerationMatch")
+	if raw == "" {
+		return true
+	}
+	var want int64
+	if _, err := fmt.Sscan(raw, &want); err != nil {
+		return false
+	}
+	return f.gens[key] == want
 }

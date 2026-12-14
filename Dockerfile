@@ -55,7 +55,7 @@ RUN chmod +x /entrypoint.sh
 
 # Cloud Run injects $PORT (default 8080).
 # caddygee-server deploy endpoint listens on DEPLOY_PORT (default 9090).
-EXPOSE 8080 9090
+EXPOSE 8080
 
 USER caddy
 

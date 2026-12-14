@@ -5,15 +5,32 @@ on:
     branches: ["**"]
     tags-ignore: ["**"]
   pull_request:
+  # The release workflow runs CI on the commit it is about to publish.
+  workflow_call:
+  schedule:
+    # Weekly, so newly published vulnerabilities and fuzz finds surface
+    # without a code change.
+    - cron: "17 4 * * 1"
+
+permissions:
+  contents: read
+
+concurrency:
+  # github.workflow is "Release" when called from it, so the release's run
+  # never cancels, or is cancelled by, the ordinary CI run on the same push.
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   test:
     name: Test
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
           cache: true
@@ -21,34 +38,194 @@ jobs:
       - name: vet
         run: go vet ./...
 
+      # Includes the TestSecurity_* tests.
       - name: test
         run: go test -race -count=1 ./...
+
+  security:
+    name: Security findings
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # Open findings are kept in private security advisories until they are
+      # fixed. This fails if code or docs name a finding that isn't published
+      # in security-review/findings.
+      - name: unpublished finding references
+        run: go test -count=1 -run TestFindingReferencesArePublished ./internal/securitytest/
+
+  vulncheck:
+    name: govulncheck
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # Fails on any reachable vulnerability not justified in
+      # .github/govulncheck-exceptions.
+      - name: govulncheck
+        run: .github/scripts/govulncheck.sh
+
+  fuzz:
+    name: Fuzz ${{ matrix.target }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { pkg: ./internal/condition, target: FuzzConditionParseNeverPanics }
+          - { pkg: ./internal/condition, target: FuzzConditionMatcherNotMorePermissive }
+          - { pkg: ./internal/transpiler, target: FuzzBundleValueCannotEscapeDirective }
+          - { pkg: ./internal/deployclient, target: FuzzMakePlan }
+          - { pkg: ./internal/deployclient, target: FuzzNewURL }
+          - { pkg: ./cmd/caddygee-server, target: FuzzSecurity_SRV01_AcceptedFragmentStaysInTenantRoutes }
+          - { pkg: ./modules/apigeecompat, target: FuzzWhenMalformedConditionNeverTrue }
+          - { pkg: ./modules/apigeecompat, target: FuzzVerifyJWTToken }
+          - { pkg: ./modules/apigeecompat, target: FuzzAPIKeyProductMatching }
+          - { pkg: ./modules/apigeecompat, target: FuzzAuthCaddyfileParse }
+          - { pkg: ./modules/apigeecompat, target: FuzzPOLAssignMessageNoPlaceholderExpansion }
+          - { pkg: ./modules/apigeecompat, target: FuzzPOLWhenPartialParseNeverTrue }
+          - { pkg: ./modules/apigeecompat, target: FuzzPOLCORSNoReflectionWithCredentials }
+          - { pkg: ./modules/apigeecompat, target: FuzzPOLExtractVarsProtectedNames }
+          - { pkg: ./modules/apigeecompat, target: FuzzProductCovers }
+          - { pkg: ./internal/apikeys, target: FuzzParseNaming }
+          # Round 2.
+          - { pkg: ./cmd/caddygee-server, target: FuzzSecurity_SRV2_ClaimCoversCaddyPathMatch }
+          - { pkg: ./cmd/caddygee-server, target: FuzzSecurity_SRV2_UpstreamCheckRejectsInternalDial }
+          - { pkg: ./cmd/caddygee-server, target: FuzzExpressionPolicyReadsOnlyRequestPlaceholders }
+          - { pkg: ./cmd/caddygee-server, target: FuzzSYS2PlanServesDisjointClaims }
+          - { pkg: ./cmd/caddygee-server, target: FuzzSYS2OwnerHandlesAreMutuallyExclusive }
+          - { pkg: ./internal/apikeys, target: FuzzSyncOwnerIsolation }
+          - { pkg: ./internal/apikeys, target: FuzzConsumersFileReaders }
+          - { pkg: ./internal/deployclient, target: FuzzClientNeverFollowsRedirect }
+          - { pkg: ./internal/securitytest, target: FuzzSUPGovulncheckGateFailsOnUnlistedID }
+          - { pkg: ./internal/transpiler, target: FuzzTRN2StepConditionReachesWhenUnchanged }
+          - { pkg: ./modules/apigeecompat, target: FuzzAUTH2EmailAllowlistAnchored }
+          - { pkg: ./modules/apigeecompat, target: FuzzAUTH2AudienceBindingSameHost }
+          - { pkg: ./modules/apigeecompat, target: FuzzAUTH2TTLCacheBudgets }
+          - { pkg: ./modules/apigeecompat, target: FuzzAUTH2SingleBearer }
+          - { pkg: ./modules/apigeecompat, target: FuzzPOL2PathGuardAcceptsOnlyCanonicalPaths }
+          - { pkg: ./modules/apigeecompat, target: FuzzPOL2RequestPathsSuffix }
+          - { pkg: ./modules/apigeecompat, target: FuzzPOL2QuotaCounterKeyDistinct }
+          - { pkg: ./modules/apigeecompat, target: FuzzPOL2FlowStepPathConditionsAgree }
+          - { pkg: ./modules/apigeecompat, target: FuzzTRN2JavaRegexFlowAgreesWithWhen }
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      # A crash leaves its input in testdata/fuzz/, uploaded below so it can be
+      # added as a seed. `go test -fuzz` passes when the target doesn't exist, so
+      # check it with -list.
+      - name: fuzz
+        shell: bash
+        env:
+          PKG: ${{ matrix.pkg }}
+          TARGET: ${{ matrix.target }}
+        run: |
+          list=$(go test "$PKG" -list "^${TARGET}\$")
+          grep -qx "$TARGET" <<<"$list" || { echo "::error::no fuzz target $TARGET in $PKG"; exit 1; }
+          go test "$PKG" -run '^$' -fuzz "^${TARGET}\$" -fuzztime 60s
+
+      - name: upload failing input
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: fuzz-${{ matrix.target }}
+          path: "**/testdata/fuzz/${{ matrix.target }}/"
 
   integration:
     name: Integration tests
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
 
-      - name: Run integration tests
+      # The Firestore-backed security tests skip without the emulator.
+      - name: start Firestore emulator
         run: |
-          docker build \
-            --file Dockerfile.test \
-            --tag caddygee-test:ci \
-            --progress plain \
-            .
-          docker run --rm caddygee-test:ci
+          docker run -d --name firestore -p 8681:8681 \
+            gcr.io/google.com/cloudsdktool/google-cloud-cli@sha256:34b10d26e896ca92e48dca29a25aeece7ed6bc8b6a01da3b78978353e17af849 \
+            gcloud emulators firestore start --host-port=0.0.0.0:8681
+          for _ in $(seq 60); do curl -fs http://127.0.0.1:8681 >/dev/null && exit 0; sleep 2; done
+          docker logs firestore
+          exit 1
+
+      # Unit tests that need Firestore skip in the test job.
+      - name: Firestore-backed unit tests
+        env:
+          FIRESTORE_EMULATOR_HOST: 127.0.0.1:8681
+        run: go test -race -count=1 ./cmd/... ./modules/... ./internal/...
+
+      - name: integration tests
+        env:
+          FIRESTORE_EMULATOR_HOST: 127.0.0.1:8681
+        run: go test -tags integration -race -count=1 -timeout 1200s ./integration/
+
+  # Builds the Docker image and drives it as a pipeline would: the image's CLI
+  # transpiles and deploys through the public /deploy route, the admin API
+  # issues keys, and requests go through the gateway. See
+  # docs/dev/integration-testing.md.
+  e2e:
+    name: Image end-to-end tests
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: start Firestore emulator
+        run: |
+          docker run -d --name firestore -p 8681:8681 \
+            gcr.io/google.com/cloudsdktool/google-cloud-cli@sha256:34b10d26e896ca92e48dca29a25aeece7ed6bc8b6a01da3b78978353e17af849 \
+            gcloud emulators firestore start --host-port=0.0.0.0:8681
+          for _ in $(seq 60); do curl -fs http://127.0.0.1:8681 >/dev/null && exit 0; sleep 2; done
+          docker logs firestore
+          exit 1
+
+      - name: image end-to-end tests
+        env:
+          FIRESTORE_EMULATOR_HOST: 127.0.0.1:8681
+        run: go test -tags integration,e2e -count=1 -timeout 1200s -run TestImageE2E ./integration/
 
   build:
     name: Build binaries
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: go.mod
           cache: true

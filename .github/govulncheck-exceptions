@@ -1,0 +1,12 @@
+# Reachable vulnerabilities govulncheck reports that don't affect caddygee.
+# One OSV ID per line, then the reason. Review each when its module updates,
+# and delete the line once a fixed version is in go.mod.
+#
+# go-jose v3 has no fixed release. It is only used by Caddy's PKI module
+# (acme_server and the internal certificate authority, through smallstep),
+# which the gateway never configures and tenant fragments can't enable: the
+# fragment policy refuses the acme_server handler and TLS settings.
+GO-2026-6810 go-jose v3 via caddypki; see above
+GO-2026-6811 go-jose v3 via caddypki; see above
+GO-2026-6812 go-jose v3 via caddypki; see above
+GO-2026-6813 go-jose v3 via caddypki; see above

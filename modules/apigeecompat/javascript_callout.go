@@ -1,6 +1,7 @@
 package apigeecompat
 
 import (
+	"encoding/base64"
 	"fmt"
 	"net/http"
 	"os"
@@ -259,6 +260,15 @@ func parseJavaScriptCalloutCaddyfile(h httpcaddyfile.Helper) (caddyhttp.Middlewa
 					return nil, h.ArgErr()
 				}
 				j.Source = h.Val()
+			case "source_base64":
+				if !h.NextArg() {
+					return nil, h.ArgErr()
+				}
+				src, err := base64.StdEncoding.DecodeString(h.Val())
+				if err != nil {
+					return nil, h.Errf("invalid source_base64: %v", err)
+				}
+				j.Source = string(src)
 			case "timeout_ms":
 				if !h.NextArg() {
 					return nil, h.ArgErr()

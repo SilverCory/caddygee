@@ -69,7 +69,7 @@ caddygee-cli merge \
   --output Caddyfile
 
 # Validate the result
-caddy adapt --config Caddyfile --adapter caddyfile > /dev/null
+caddy adapt --config Caddyfile --adapter caddygee > /dev/null
 ```
 
 ### Run locally
@@ -85,7 +85,7 @@ for svc in services/*/proxy/apiproxy; do
 done
 caddygee-cli merge --input /tmp/frags --cloud-run --output /tmp/Caddyfile
 
-./caddy run --config /tmp/Caddyfile --adapter caddyfile
+./caddy run --config /tmp/Caddyfile --adapter caddygee
 ```
 
 ### Test
@@ -108,6 +108,9 @@ Converts an Apigee `apiproxy/` bundle to Caddyfile.
 | `--format` | `caddyfile` | Output format: `caddyfile` or `json` |
 | `--fragment` | false | Emit bare route content only (no server block); use for `/deploy` |
 | `--cloud-run` | false | Emit Cloud Run global options block and server directives |
+| `--skip-policy <name>` | none | Drop the named policy when the gateway has no module for its type; repeatable. Security policy types (OAuthV2, VerifyAPIKey, AccessControl, threat protection and similar) can't be skipped. Skipped policies are listed in a `# skipped:` comment |
+
+Transpile fails, listing every problem, rather than drop anything it can't translate exactly: an unsupported policy, a Step naming no policy, two policies with one name, a flow condition it can't express, a step it can't run in its flow's phase, or a value Caddyfile can't carry. See [Transpiler pipeline](docs/dev/transpiler.md#failing-closed).
 
 ### `caddygee-cli merge`
 
@@ -135,6 +138,20 @@ Deploys a directory of fragments to a caddygee `/deploy` endpoint. See [Deployin
 | `--token-file` | — | Read a pre-minted token from a file, or `-` for stdin |
 | `--insecure` | false | Allow `http://`, for local testing |
 
+### `caddygee-cli consumers`
+
+Manages API products, apps and keys from a consumers file in each proxy folder. `validate` checks the files offline; `sync` applies them to one project's Firestore and Secret Manager. Keep one file per environment and pass its name with `--file`. See [API keys](docs/api-keys.md).
+
+| Flag (`sync`) | Default | Description |
+|------|---------|-------------|
+| `--dir` | required | Directory of proxy folders, each `<api>/apiproxy` with an optional consumers file |
+| `--file` | `consumers.yaml` | The consumers file name read from each proxy folder, e.g. `consumers-prod.yaml`. `validate` takes it too |
+| `--project` | required | Project with caddygee's Firestore database and the key secrets |
+| `--database` | `(default)` | Must match caddygee's `FIRESTORE_DATABASE_ID` |
+| `--secret-location` | required | Region new key secrets are replicated to |
+| `--prune` | false | Remove apps, keys, secrets and products it created that no file asks for |
+| `--dry-run` | false | Print the changes without making them |
+
 ## Deploy Endpoint
 
 Services push fragments to caddygee with `caddygee-cli deploy`, which mints an OIDC ID token and calls `/deploy` for each fragment:
@@ -154,13 +171,16 @@ The caller's service account must have `roles/run.invoker` on the caddygee Cloud
 |----------|---------|-------------|
 | `CONFIG_BUCKET` | — | GCS bucket name for fragment storage (required for `/deploy`) |
 | `CADDYGEE_AUDIENCE` | — | Expected OIDC token audience — must match the public service URL (required for `/deploy`) |
-| `DEPLOY_PORT` | `9090` | Port the deploy server listens on (proxied through Caddy; not exposed directly) |
+| `CADDYGEE_ALLOWED_CALLERS` | — | Comma- or space-separated service account emails allowed to call `/deploy` (required for `/deploy`). Unset or empty, every caller is rejected |
+| `DEPLOY_PORT` | `9090` | Port the deploy server listens on, on 127.0.0.1 only. Caddy forwards `/deploy` to it |
 | `LISTEN_ADDRESS` | `:8080` | Caddy bind address, passed to the fragment merger |
 | `ENVIRONMENT_NAME` | — | Apigee environment name (`preview`, `preprod`, `prod`); controls which `when` branches execute |
 | `TRUSTED_PROXIES` | GCP LB ranges | Space-separated CIDR ranges for `trusted_proxies` in the global options block |
-| `CADDY_ADMIN` | `localhost:2019` | Caddy admin API address for hot-reload |
+| `CADDY_ADMIN` | `unix//tmp/caddygee-admin.sock` | Caddy admin API address for hot-reload. Keep it on a Unix socket: on TCP loopback, anything that can make the gateway call localhost can rewrite the config |
+| `CADDYGEE_PATH_OWNERS` | — | Path prefixes assigned to projects (`project=/prefix,...`); see [Path ownership](docs/deploying-a-proxy.md#path-ownership) |
 | `CADDYFILE_PATH` | `/etc/caddy/Caddyfile` | Path caddygee-server writes the merged Caddyfile to |
 | `DEBUG_SIGNING_KEY` | — | If set, enables HMAC-signed debug tokens; issue tokens via `POST /debug-token` on the deploy server |
+| `CADDYGEE_ADMIN_CALLERS` | — | Comma-separated emails of operators who may manage any project's developers, apps and products, and issue debug tokens. Other callers of those endpoints must be service accounts in `CADDYGEE_ALLOWED_CALLERS`, and manage only their own project. With both empty, nobody can |
 | `DEBUG_ALLOWED_EMAIL` | — | Optional: if set, only this OIDC email may call `/debug-token` and `/debug-token/revoke` |
 | `DEBUG_BLOCKLIST` | — | Comma-separated token IDs to revoke at startup (env-var fallback when Firestore is not configured) |
 | `FIRESTORE_PROJECT_ID` | Detected from metadata server | Project for the `firestore_app` global option in the merged Caddyfile, so `verify_api_key`, `quota` and `kvm` use Firestore. Must be a bare GCP project ID; any other value is ignored with a warning. See [Firestore Integration](#firestore-integration) |
@@ -225,14 +245,16 @@ On a deployed caddygee you don't write this block yourself. caddygee-server adds
 { "name": "my-app", "developer_id": "jane-example-com", "status": "approved", "product_ids": ["my-product"] }
 ```
 
-**`api_products/{product_id}`** — the request path must start with one of `base_paths` (empty means any path). Quota fields feed the `quota` policy:
+**`api_products/{product_id}`** — `project` must be the project that deployed the route, and `base_paths` must list the proxy's base path exactly. Empty `base_paths` and `/` cover nothing; set `"project_wide": true` to cover every route of the product's project. Quota fields feed the `quota` policy:
 ```json
-{ "name": "my-product", "base_paths": ["/"], "quota_limit": 200, "quota_interval": 1, "quota_timeunit": "minute" }
+{ "name": "my-product", "project": "my-project", "base_paths": ["/orders"], "quota_limit": 200, "quota_interval": 1, "quota_timeunit": "minute" }
 ```
 
-caddygee-server's `/developers`, `/apps` and `/products` endpoints write these documents (see `cmd/caddygee-server/apikeys.go`).
+`POST` and `PUT /products` reject empty or `/` `base_paths` unless `project_wide` is `true`.
 
-**`kvm/{map_name}`** — field names must match `Get.assignTo` values from the Apigee XML:
+caddygee-server's `/developers`, `/apps` and `/products` endpoints write these documents (see `cmd/caddygee-server/apikeys.go`). Each record belongs to a project. A service account in `CADDYGEE_ALLOWED_CALLERS` manages only its own project's records, and gets 404 for another's. An operator in `CADDYGEE_ADMIN_CALLERS` names the project with a `project` field. The deploy server listens on `127.0.0.1` only, and Caddy forwards just `/deploy` to it, so these endpoints and `/debug-token` are reachable only from inside the container.
+
+**`kvm/{project}__{map_name}`** — field names must match `Get.assignTo` values from the Apigee XML:
 ```json
 { "getAuthApiBaseUrl": "auth.example.com" }
 ```
@@ -294,7 +316,7 @@ make cloud-build    # submits to Cloud Build (requires PROJECT_ID=...)
 
 The Docker image is a multi-stage build that produces all three binaries. The entrypoint fetches GCS fragments on cold start, merges them into a Caddyfile, and starts Caddy. The deploy server runs alongside, handling hot-reload requests.
 
-Images are also published automatically to `ghcr.io/silvercory/caddygee` on every push to `master` — see [Releases](https://github.com/SilverCory/caddygee/releases).
+Each push to `master` runs the full CI suite, including the security tests. Only if it passes is the commit tagged and the image published to `ghcr.io/silvercory/caddygee`, under its version (`0.10.0`, `0.10`, `0`). There is no `latest` tag: deploy by version or digest. Each image carries an SBOM and a signed build attestation, which `gh attestation verify oci://ghcr.io/silvercory/caddygee:<version> --owner SilverCory` checks. See [Releases](https://github.com/SilverCory/caddygee/releases).
 
 ## Directory Structure
 

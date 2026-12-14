@@ -82,94 +82,6 @@ func TestParse_PathSuffix(t *testing.T) {
 	}
 }
 
-// --- matcher tests ---
-
-func TestMatcher_VerbMethod(t *testing.T) {
-	node, _ := condition.Parse(`request.verb = "POST"`)
-	m := condition.ToCaddyMatcher(node)
-	if len(m.Methods) != 1 || m.Methods[0] != "POST" {
-		t.Errorf("methods: %v", m.Methods)
-	}
-	if len(m.Unsupported) != 0 {
-		t.Errorf("unexpected unsupported: %v", m.Unsupported)
-	}
-}
-
-func TestMatcher_PathSuffix(t *testing.T) {
-	node, _ := condition.Parse(`proxy.pathsuffix MatchesPath "/users/*"`)
-	m := condition.ToCaddyMatcher(node)
-	if len(m.Paths) != 1 || m.Paths[0] != "/users/*" {
-		t.Errorf("paths: %v", m.Paths)
-	}
-}
-
-func TestMatcher_AndVerbPath(t *testing.T) {
-	node, _ := condition.Parse(`(request.verb = "GET") and (proxy.pathsuffix MatchesPath "/users")`)
-	m := condition.ToCaddyMatcher(node)
-	if len(m.Methods) != 1 || m.Methods[0] != "GET" {
-		t.Errorf("methods: %v", m.Methods)
-	}
-	if len(m.Paths) != 1 || m.Paths[0] != "/users" {
-		t.Errorf("paths: %v", m.Paths)
-	}
-	if len(m.Unsupported) != 0 {
-		t.Errorf("unexpected unsupported: %v", m.Unsupported)
-	}
-}
-
-func TestMatcher_HeaderComparison(t *testing.T) {
-	node, _ := condition.Parse(`request.header.x-api-key = "secret"`)
-	m := condition.ToCaddyMatcher(node)
-	if m.Headers["X-Api-Key"] != "secret" {
-		t.Errorf("headers: %v", m.Headers)
-	}
-}
-
-func TestMatcher_OrUnsupported(t *testing.T) {
-	node, _ := condition.Parse(`request.verb = "GET" or request.verb = "HEAD"`)
-	m := condition.ToCaddyMatcher(node)
-	if len(m.Unsupported) == 0 {
-		t.Error("expected unsupported entry for OR condition")
-	}
-}
-
-func TestMatcher_UnknownVariable(t *testing.T) {
-	node, _ := condition.Parse(`some.unknown.var = "foo"`)
-	m := condition.ToCaddyMatcher(node)
-	if len(m.Unsupported) == 0 {
-		t.Error("expected unsupported entry for unknown variable")
-	}
-}
-
-func TestMatcher_Nil(t *testing.T) {
-	m := condition.ToCaddyMatcher(nil)
-	if len(m.Methods) != 0 || len(m.Paths) != 0 {
-		t.Error("nil node should produce empty matcher")
-	}
-}
-
-func TestMatcher_JavaRegex(t *testing.T) {
-	node, err := condition.Parse(`proxy.pathsuffix JavaRegex "/users/[0-9]+"`)
-	if err != nil {
-		t.Fatalf("unexpected parse error: %v", err)
-	}
-	m := condition.ToCaddyMatcher(node)
-	if len(m.Unsupported) == 0 {
-		t.Error("expected unsupported entry for JavaRegex condition")
-	}
-}
-
-func TestMatcher_NotUnsupported(t *testing.T) {
-	node, err := condition.Parse(`not request.verb = "DELETE"`)
-	if err != nil {
-		t.Fatalf("unexpected parse error: %v", err)
-	}
-	m := condition.ToCaddyMatcher(node)
-	if len(m.Unsupported) == 0 {
-		t.Error("expected unsupported entry for NOT condition")
-	}
-}
-
 func TestParse_StartsWith(t *testing.T) {
 	node, err := condition.Parse(`proxy.pathsuffix StartsWith "/api"`)
 	if err != nil {
@@ -184,163 +96,51 @@ func TestParse_StartsWith(t *testing.T) {
 	}
 }
 
-// --- NOT path exclusion tests ---
-
-func TestMatcher_NotPath(t *testing.T) {
-	node, err := condition.Parse(`!(proxy.pathsuffix MatchesPath "/docs/*")`)
+func TestParse_LiteralEscapes(t *testing.T) {
+	node, err := condition.Parse(`request.header.x = "a\"b\\c"`)
 	if err != nil {
-		t.Fatalf("unexpected parse error: %v", err)
+		t.Fatal(err)
 	}
-	m := condition.ToCaddyMatcher(node)
-	if len(m.Unsupported) != 0 {
-		t.Errorf("unexpected unsupported: %v", m.Unsupported)
-	}
-	if len(m.ExcludePaths) != 1 || m.ExcludePaths[0] != "/docs/*" {
-		t.Errorf("exclude_paths: got %v, want [\"/docs/*\"]", m.ExcludePaths)
+	if got := node.(condition.Comparison).Right; got != `a"b\\c` {
+		t.Errorf("literal = %q, want %q", got, `a"b\\c`)
 	}
 }
 
-func TestMatcher_NotPathAnd(t *testing.T) {
-	node, err := condition.Parse(`!(proxy.pathsuffix MatchesPath "/docs/*") AND !(proxy.pathsuffix MatchesPath "/openapi.json")`)
-	if err != nil {
-		t.Fatalf("unexpected parse error: %v", err)
-	}
-	m := condition.ToCaddyMatcher(node)
-	if len(m.Unsupported) != 0 {
-		t.Errorf("unexpected unsupported: %v", m.Unsupported)
-	}
-	if len(m.ExcludePaths) != 2 {
-		t.Fatalf("exclude_paths: got %v, want 2 entries", m.ExcludePaths)
-	}
-	if m.ExcludePaths[0] != "/docs/*" || m.ExcludePaths[1] != "/openapi.json" {
-		t.Errorf("exclude_paths: got %v", m.ExcludePaths)
+func trnParseNoPanic(expr string) (err error, panicked any) {
+	defer func() { panicked = recover() }()
+	_, err = condition.Parse(expr)
+	return err, nil
+}
+
+func TestSecurity_TRN11_MalformedConditionReturnsError(t *testing.T) {
+
+	for _, expr := range []string{
+		`request.verb = "GET`,
+		`request.verb = "GET\`,
+		`request.header.x = "a"b"`,
+		`"`,
+		`'`,
+		`(request.verb = "GET"`,
+	} {
+		err, p := trnParseNoPanic(expr)
+		if p != nil {
+			t.Errorf("condition.Parse(%q) panicked: %v", expr, p)
+			continue
+		}
+		if err == nil {
+			t.Errorf("condition.Parse(%q) accepted a malformed condition", expr)
+		}
 	}
 }
 
-func TestMatcher_NotOrPaths(t *testing.T) {
-	node, err := condition.Parse(`!(proxy.pathsuffix MatchesPath "/v1/notification/me" OR proxy.pathsuffix MatchesPath "/v1/notification/me/count")`)
-	if err != nil {
-		t.Fatalf("unexpected parse error: %v", err)
-	}
-	m := condition.ToCaddyMatcher(node)
-	if len(m.Unsupported) != 0 {
-		t.Errorf("unexpected unsupported: %v", m.Unsupported)
-	}
-	if len(m.ExcludePaths) != 2 {
-		t.Fatalf("exclude_paths: got %v, want 2 entries", m.ExcludePaths)
-	}
-}
+func FuzzConditionParseNeverPanics(f *testing.F) {
 
-// --- environment.name silent drop tests ---
-
-func TestMatcher_EnvironmentNameDropped(t *testing.T) {
-	node, err := condition.Parse(`environment.name = "preview"`)
-	if err != nil {
-		t.Fatalf("unexpected parse error: %v", err)
+	for _, s := range []string{`request.verb = "GET"`, `a = "b`, `x = 'y\`, `NOT (a = "b") and c`, `((`, `"`} {
+		f.Add(s)
 	}
-	m := condition.ToCaddyMatcher(node)
-	if len(m.Unsupported) != 0 {
-		t.Errorf("environment.name should be silently dropped, got unsupported: %v", m.Unsupported)
-	}
-	if len(m.Methods) != 0 || len(m.Paths) != 0 {
-		t.Error("environment.name should produce empty matcher")
-	}
-}
-
-func TestMatcher_EnvironmentNameWithPath(t *testing.T) {
-	node, err := condition.Parse(`(proxy.pathsuffix MatchesPath "/v1/foo") AND (environment.name = "preview")`)
-	if err != nil {
-		t.Fatalf("unexpected parse error: %v", err)
-	}
-	m := condition.ToCaddyMatcher(node)
-	if len(m.Unsupported) != 0 {
-		t.Errorf("unexpected unsupported: %v", m.Unsupported)
-	}
-	if len(m.Paths) != 1 || m.Paths[0] != "/v1/foo" {
-		t.Errorf("paths: got %v, want [\"/v1/foo\"]", m.Paths)
-	}
-}
-
-// --- header Matches / StartsWith tests ---
-
-func TestMatcher_HeaderMatches(t *testing.T) {
-	node, err := condition.Parse(`request.header.Authorization Matches "Bearer *"`)
-	if err != nil {
-		t.Fatalf("unexpected parse error: %v", err)
-	}
-	m := condition.ToCaddyMatcher(node)
-	if len(m.Unsupported) != 0 {
-		t.Errorf("unexpected unsupported: %v", m.Unsupported)
-	}
-	want := "^Bearer .*$"
-	if m.HeaderRegexp["Authorization"] != want {
-		t.Errorf("header_regexp: got %q, want %q", m.HeaderRegexp["Authorization"], want)
-	}
-}
-
-func TestMatcher_HeaderStartsWith(t *testing.T) {
-	node, err := condition.Parse(`request.header.Authorization =| "Bearer"`)
-	if err != nil {
-		t.Fatalf("unexpected parse error: %v", err)
-	}
-	m := condition.ToCaddyMatcher(node)
-	if len(m.Unsupported) != 0 {
-		t.Errorf("unexpected unsupported: %v", m.Unsupported)
-	}
-	want := "^Bearer"
-	if m.HeaderRegexp["Authorization"] != want {
-		t.Errorf("header_regexp: got %q, want %q", m.HeaderRegexp["Authorization"], want)
-	}
-}
-
-func TestMatcher_NotPathsWithNegatedHeaderStartsWith(t *testing.T) {
-	// Real condition from supply-chain services
-	node, err := condition.Parse(`!(proxy.pathsuffix MatchesPath "/docs/*") AND !(proxy.pathsuffix MatchesPath "/openapi.json") AND !(request.header.Authorization =| "Bearer")`)
-	if err != nil {
-		t.Fatalf("unexpected parse error: %v", err)
-	}
-	m := condition.ToCaddyMatcher(node)
-	if len(m.Unsupported) != 0 {
-		t.Errorf("unexpected unsupported: %v", m.Unsupported)
-	}
-	if len(m.ExcludePaths) != 2 {
-		t.Errorf("exclude_paths: got %v, want 2 entries", m.ExcludePaths)
-	}
-	want := "^Bearer"
-	if m.NegateHeaderRegexp["Authorization"] != want {
-		t.Errorf("negate_header_regexp: got %q, want %q", m.NegateHeaderRegexp["Authorization"], want)
-	}
-}
-
-func TestMatcher_NegatedHeaderMatches(t *testing.T) {
-	node, err := condition.Parse(`!(request.header.authorization Matches "Bearer *")`)
-	if err != nil {
-		t.Fatalf("unexpected parse error: %v", err)
-	}
-	m := condition.ToCaddyMatcher(node)
-	if len(m.Unsupported) != 0 {
-		t.Errorf("unexpected unsupported: %v", m.Unsupported)
-	}
-	want := "^Bearer .*$"
-	if m.NegateHeaderRegexp["Authorization"] != want {
-		t.Errorf("negate_header_regexp: got %q, want %q", m.NegateHeaderRegexp["Authorization"], want)
-	}
-}
-
-func TestMatcher_PositiveHeaderMatchesWithNotPath(t *testing.T) {
-	// Positive header match combined with NOT-path exclusion
-	node, err := condition.Parse(`(request.header.authorization Matches "Bearer *") AND !(proxy.pathsuffix MatchesPath "/health")`)
-	if err != nil {
-		t.Fatalf("unexpected parse error: %v", err)
-	}
-	m := condition.ToCaddyMatcher(node)
-	if len(m.Unsupported) != 0 {
-		t.Errorf("unexpected unsupported: %v", m.Unsupported)
-	}
-	if len(m.ExcludePaths) != 1 || m.ExcludePaths[0] != "/health" {
-		t.Errorf("exclude_paths: got %v", m.ExcludePaths)
-	}
-	if m.HeaderRegexp["Authorization"] != "^Bearer .*$" {
-		t.Errorf("header_regexp: got %q", m.HeaderRegexp["Authorization"])
-	}
+	f.Fuzz(func(t *testing.T, expr string) {
+		if _, p := trnParseNoPanic(expr); p != nil {
+			t.Fatalf("condition.Parse(%q) panicked: %v", expr, p)
+		}
+	})
 }

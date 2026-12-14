@@ -22,8 +22,9 @@ func TestVerifyGoogleIDToken_AcceptsValidToken(t *testing.T) {
 	defer restore()
 
 	v := &apigeecompat.VerifyGoogleIDToken{
-		PolicyName: "MeshAuth",
-		Audience:   "https://service-b.run.app",
+		PolicyName:    "MeshAuth",
+		Audience:      "https://service-b.run.app",
+		AllowedEmails: []string{"svc@proj.iam.gserviceaccount.com"},
 	}
 	if err := v.Provision(apigeecompat.ZeroContext()); err != nil {
 		t.Fatalf("Provision: %v", err)
@@ -66,8 +67,9 @@ func TestVerifyGoogleIDToken_RejectsInvalidToken(t *testing.T) {
 	defer restore()
 
 	v := &apigeecompat.VerifyGoogleIDToken{
-		PolicyName: "MeshAuth",
-		Audience:   "https://service-b.run.app",
+		PolicyName:    "MeshAuth",
+		Audience:      "https://service-b.run.app",
+		AllowedEmails: []string{"svc@proj.iam.gserviceaccount.com"},
 	}
 	if err := v.Provision(apigeecompat.ZeroContext()); err != nil {
 		t.Fatalf("Provision: %v", err)
@@ -91,8 +93,9 @@ func TestVerifyGoogleIDToken_RejectsMissingToken(t *testing.T) {
 	defer restore()
 
 	v := &apigeecompat.VerifyGoogleIDToken{
-		PolicyName: "MeshAuth",
-		Audience:   "https://service-b.run.app",
+		PolicyName:    "MeshAuth",
+		Audience:      "https://service-b.run.app",
+		AllowedEmails: []string{"svc@proj.iam.gserviceaccount.com"},
 	}
 	if err := v.Provision(apigeecompat.ZeroContext()); err != nil {
 		t.Fatalf("Provision: %v", err)

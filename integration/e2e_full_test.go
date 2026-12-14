@@ -280,12 +280,12 @@ func TestE2EFull_JSEnrichRequest(t *testing.T) {
 // interference after all deployments.
 func TestE2EFull_AllServicesCoexist(t *testing.T) {
 	var (
-		subFromAuth  string
-		flagFromKVM  string
-		idFromJS     string
-		envFromCond  string
-		tagFromA     string
-		tagFromB     string
+		subFromAuth string
+		flagFromKVM string
+		idFromJS    string
+		envFromCond string
+		tagFromA    string
+		tagFromB    string
 	)
 
 	mkUpstream := func(recv *string, header string) *httptest.Server {

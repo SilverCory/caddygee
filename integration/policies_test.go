@@ -306,6 +306,7 @@ func TestPolicy_VerifyAPIKey_FirestoreProjectID(t *testing.T) {
 		flow_state
 		verify_api_key {
 			api_key_ref request.header.x-api-key
+			base_path /test/verify-api-key-firestore
 		}
 		reverse_proxy %s
 	}`, upstream.URL))

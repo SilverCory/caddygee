@@ -2,7 +2,8 @@
 set -e
 
 CADDYFILE_PATH="${CADDYFILE_PATH:-/etc/caddy/Caddyfile}"
-CADDY_ADMIN="${CADDY_ADMIN:-localhost:2019}"
+CADDY_ADMIN="${CADDY_ADMIN:-unix//tmp/caddygee-admin.sock}"
+export CADDY_ADMIN
 DEPLOY_PORT="${DEPLOY_PORT:-9090}"
 
 # caddygee-server handles cold-start GCS fetch, writes the Caddyfile,
@@ -13,17 +14,16 @@ echo "Starting caddygee-server (deploy endpoint on :${DEPLOY_PORT})..."
 caddygee-server &
 SERVER_PID=$!
 
-# Wait for the Caddyfile to be written by caddygee-server (up to 30s).
-i=0
-while [ ! -f "$CADDYFILE_PATH" ] && [ $i -lt 30 ]; do
-  sleep 1
-  i=$((i + 1))
+# caddygee-server writes the Caddyfile within COLD_START_TIMEOUT, falling back
+# to a config without tenant routes if checking them takes longer, so wait for
+# as long as it runs.
+while [ ! -f "$CADDYFILE_PATH" ]; do
+  if ! kill -0 "$SERVER_PID" 2>/dev/null; then
+    echo "ERROR: caddygee-server exited before writing the Caddyfile, aborting"
+    exit 1
+  fi
+  sleep 0.2
 done
 
-if [ ! -f "$CADDYFILE_PATH" ]; then
-  echo "ERROR: Caddyfile not ready after 30s, aborting"
-  exit 1
-fi
-
 echo "Starting Caddy..."
-exec caddy run --config "$CADDYFILE_PATH" --adapter caddyfile
+exec caddy run --config "$CADDYFILE_PATH" --adapter caddygee

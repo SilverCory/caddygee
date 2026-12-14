@@ -5,6 +5,7 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -18,6 +19,8 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"go.uber.org/zap"
+
+	"caddygee/internal/dialguard"
 )
 
 func init() {
@@ -42,6 +45,16 @@ type VerifyJWT struct {
 	Issuer string `json:"issuer,omitempty"`
 	// Audience, if non-empty, must match the "aud" claim.
 	Audience string `json:"audience,omitempty"`
+	// IssuerRef, AudienceRef and SubjectRef name flow variables holding the
+	// expected iss, aud and sub, resolved per request. An unset variable
+	// rejects the token.
+	IssuerRef   string `json:"issuer_ref,omitempty"`
+	AudienceRef string `json:"audience_ref,omitempty"`
+	// Subject, if non-empty, must equal the "sub" claim.
+	Subject    string `json:"subject,omitempty"`
+	SubjectRef string `json:"subject_ref,omitempty"`
+	// Claims must each be present in the token with the configured value.
+	Claims []JWTClaim `json:"claims,omitempty"`
 	// PolicyName is used to namespace the claim flow variables.
 	PolicyName string `json:"policy_name"`
 
@@ -85,16 +98,31 @@ func (v *VerifyJWT) Provision(ctx caddy.Context) error {
 		}
 		v.rsaKey = key
 	}
+	if err := v.validateClaimConfig(); err != nil {
+		return fmt.Errorf("verify_jwt: %w", err)
+	}
 	// C3: provisioned HTTP client with timeout for JWKS fetches.
-	v.jwksClient = &http.Client{Timeout: 10 * time.Second}
+	guard, err := dialguard.FromEnv()
+	if err != nil {
+		return fmt.Errorf("verify_jwt: %w", err)
+	}
+	v.jwksClient = &http.Client{
+		Timeout:   10 * time.Second,
+		Transport: guard.HTTPTransport(),
+		// jwks_uri is checked when the fragment is deployed; a redirect would
+		// fetch from a URL nobody checked, possibly over plain http (AUTH-15).
+		CheckRedirect: func(*http.Request, []*http.Request) error { return errJWKSRedirect },
+	}
 	return nil
 }
 
+var errJWKSRedirect = errors.New("jwks_uri redirected; set jwks_uri to the final URL")
+
 // ServeHTTP verifies the JWT and populates flow variables, then calls next.
 func (v *VerifyJWT) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp.Handler) error {
-	rawToken := extractBearer(r)
-	if rawToken == "" {
-		debugLog(r, v.logger, "verify_jwt: rejected — no bearer token",
+	rawToken, ok := singleBearer(r)
+	if !ok {
+		debugLog(r, v.logger, "verify_jwt: rejected — no single bearer token",
 			zap.String("policy", v.PolicyName))
 		return v.unauthorized(w, "missing or malformed Authorization header")
 	}
@@ -140,6 +168,11 @@ func (v *VerifyJWT) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddy
 				zap.Any("got", claims["aud"]), zap.String("want", v.Audience))
 			return v.unauthorized(w, "JWT validation failed")
 		}
+	}
+	if err := v.checkClaims(r, claims); err != nil {
+		debugLog(r, v.logger, "verify_jwt: rejected — claim check failed",
+			zap.String("policy", v.PolicyName), zap.Error(err))
+		return v.unauthorized(w, "JWT validation failed")
 	}
 	// M1: enforce not-before.
 	if nbf, ok := claims["nbf"]; ok {
@@ -285,12 +318,19 @@ func parseRSAPublicKey(pemStr string) (*rsa.PublicKey, error) {
 	return rsaKey, nil
 }
 
-func extractBearer(r *http.Request) string {
-	auth := r.Header.Get("Authorization")
-	if strings.HasPrefix(auth, "Bearer ") {
-		return auth[7:]
+// singleBearer returns the bearer token, and false unless the request has
+// exactly one Authorization header holding one token. With several, only one
+// could be verified and the others would reach the upstream unchecked.
+func singleBearer(r *http.Request) (string, bool) {
+	vals := r.Header.Values("Authorization")
+	if len(vals) != 1 || !strings.HasPrefix(vals[0], "Bearer ") {
+		return "", false
 	}
-	return ""
+	tok := vals[0][len("Bearer "):]
+	if tok == "" || strings.ContainsAny(tok, " \t,") {
+		return "", false
+	}
+	return tok, true
 }
 
 func parseVerifyJWTCaddyfile(h httpcaddyfile.Helper) (caddyhttp.MiddlewareHandler, error) {
@@ -329,6 +369,33 @@ func parseVerifyJWTCaddyfile(h httpcaddyfile.Helper) (caddyhttp.MiddlewareHandle
 					return nil, h.ArgErr()
 				}
 				v.PolicyName = h.Val()
+			case "issuer_ref", "audience_ref", "subject", "subject_ref":
+				name := h.Val()
+				if !h.NextArg() {
+					return nil, h.ArgErr()
+				}
+				val := h.Val()
+				if h.NextArg() {
+					return nil, h.ArgErr()
+				}
+				switch name {
+				case "issuer_ref":
+					v.IssuerRef = val
+				case "audience_ref":
+					v.AudienceRef = val
+				case "subject":
+					v.Subject = val
+				case "subject_ref":
+					v.SubjectRef = val
+				}
+			case "claim":
+				c, err := parseJWTClaimArgs(h.RemainingArgs())
+				if err != nil {
+					return nil, h.Err(err.Error())
+				}
+				v.Claims = append(v.Claims, c)
+			default:
+				return nil, h.Errf("unrecognised subdirective %q", h.Val())
 			}
 		}
 	}

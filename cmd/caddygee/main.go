@@ -25,6 +25,7 @@ func rootCmd() *cobra.Command {
 	root.AddCommand(validateCmd())
 	root.AddCommand(mergeCmd())
 	root.AddCommand(deployCmd())
+	root.AddCommand(consumersCmd())
 	return root
 }
 
@@ -37,6 +38,7 @@ func transpileCmd() *cobra.Command {
 		fragment       bool
 		cloudRun       bool
 		trustedProxies []string
+		skipPolicies   []string
 	)
 	cmd := &cobra.Command{
 		Use:   "transpile",
@@ -52,6 +54,7 @@ func transpileCmd() *cobra.Command {
 				Fragment:       fragment,
 				CloudRun:       cloudRun,
 				TrustedProxies: trustedProxies,
+				SkipPolicies:   skipPolicies,
 			})
 			if err != nil {
 				return fmt.Errorf("transpiling: %w", err)
@@ -70,6 +73,7 @@ func transpileCmd() *cobra.Command {
 	cmd.Flags().BoolVar(&fragment, "fragment", false, "Emit bare route content only (no server block), for use with the deploy endpoint")
 	cmd.Flags().BoolVar(&cloudRun, "cloud-run", false, "Prepend Cloud Run global options (admin, auto_https off, trusted_proxies, logging, /health)")
 	cmd.Flags().StringArrayVar(&trustedProxies, "trusted-proxies", nil, "CIDR ranges for trusted_proxies (default: GCP load-balancer ranges; only used with --cloud-run)")
+	cmd.Flags().StringArrayVar(&skipPolicies, "skip-policy", nil, "Drop the named policy, whose type the gateway can't run (repeatable; security policy types can't be skipped)")
 	_ = cmd.MarkFlagRequired("input")
 	return cmd
 }

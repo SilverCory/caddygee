@@ -37,21 +37,3 @@ func TestSyncInterval(t *testing.T) {
 		}
 	}
 }
-
-func TestCallerAllowed(t *testing.T) {
-	open := &deployServer{allowedCallers: parseAllowedCallers("")}
-	if !open.callerAllowed("anyone@other-project.iam.gserviceaccount.com") {
-		t.Error("empty allowlist should allow any caller")
-	}
-
-	s := &deployServer{allowedCallers: parseAllowedCallers("deployer@p.iam.gserviceaccount.com, Ops@p.iam.gserviceaccount.com")}
-	for email, want := range map[string]bool{
-		"deployer@p.iam.gserviceaccount.com": true,
-		"ops@p.iam.gserviceaccount.com":      true,
-		"intruder@x.iam.gserviceaccount.com": false,
-	} {
-		if got := s.callerAllowed(email); got != want {
-			t.Errorf("callerAllowed(%q) = %v, want %v", email, got, want)
-		}
-	}
-}

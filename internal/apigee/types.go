@@ -1,5 +1,7 @@
 package apigee
 
+import "encoding/xml"
+
 // Bundle is the fully parsed and cross-referenced result of an Apigee API proxy bundle.
 type Bundle struct {
 	// Dir is the resolved apiproxy/ directory path; used to load resource files.
@@ -11,10 +13,10 @@ type Bundle struct {
 
 // APIProxy is the root descriptor found in apiproxy/*.xml.
 type APIProxy struct {
-	Name             string   `xml:"name,attr"`
-	DisplayName      string   `xml:"DisplayName"`
-	ProxyEndpoints   []string `xml:"ProxyEndpoints>ProxyEndpoint"`
-	TargetEndpoints  []string `xml:"TargetEndpoints>TargetEndpoint"`
+	Name            string   `xml:"name,attr"`
+	DisplayName     string   `xml:"DisplayName"`
+	ProxyEndpoints  []string `xml:"ProxyEndpoints>ProxyEndpoint"`
+	TargetEndpoints []string `xml:"TargetEndpoints>TargetEndpoint"`
 }
 
 // ProxyEndpoint is parsed from apiproxy/proxies/*.xml.
@@ -36,7 +38,7 @@ type RouteRule struct {
 
 // HTTPProxyConnection holds the inbound connection config for a ProxyEndpoint.
 type HTTPProxyConnection struct {
-	BasePath   string `xml:"BasePath"`
+	BasePath    string `xml:"BasePath"`
 	VirtualHost string `xml:"VirtualHost"`
 }
 
@@ -80,16 +82,16 @@ type TargetServer struct {
 
 // SSLInfo carries TLS configuration for a target connection.
 type SSLInfo struct {
-	Enabled  bool `xml:"Enabled"`
+	Enabled           bool `xml:"Enabled"`
 	ClientAuthEnabled bool `xml:"ClientAuthEnabled"`
 }
 
 // Flow represents a conditional named flow (request + response steps).
 type Flow struct {
-	Name      string    `xml:"name,attr"`
-	Condition string    `xml:"Condition"`
-	Request   StepList  `xml:"Request"`
-	Response  StepList  `xml:"Response"`
+	Name      string   `xml:"name,attr"`
+	Condition string   `xml:"Condition"`
+	Request   StepList `xml:"Request"`
+	Response  StepList `xml:"Response"`
 }
 
 // StepList is a list of policy execution steps within a flow phase.
@@ -163,17 +165,17 @@ type Policy struct {
 
 // AssignMessage holds parsed config for an <AssignMessage> policy.
 type AssignMessage struct {
-	AssignTo        AssignTo         `xml:"AssignTo"`
-	Set             MessageMutation  `xml:"Set"`
-	Add             MessageMutation  `xml:"Add"`
-	Remove          MessageRemove    `xml:"Remove"`
-	AssignVariable  []AssignVariable `xml:"AssignVariable"`
+	AssignTo       AssignTo         `xml:"AssignTo"`
+	Set            MessageMutation  `xml:"Set"`
+	Add            MessageMutation  `xml:"Add"`
+	Remove         MessageRemove    `xml:"Remove"`
+	AssignVariable []AssignVariable `xml:"AssignVariable"`
 }
 
 // AssignTo describes whether the policy targets the request or response.
 type AssignTo struct {
-	Type       string `xml:"type,attr"` // "request" or "response"
-	CreateNew  bool   `xml:"createNew,attr"`
+	Type      string `xml:"type,attr"` // "request" or "response"
+	CreateNew bool   `xml:"createNew,attr"`
 }
 
 // MessageMutation holds headers and body to set or add.
@@ -202,10 +204,10 @@ type AssignVariable struct {
 
 // ServiceCallout holds parsed config for a <ServiceCallout> policy.
 type ServiceCallout struct {
-	Name           string         `xml:"name,attr"`
-	DisplayName    string         `xml:"DisplayName"`
-	Request        CalloutRequest `xml:"Request"`
-	Response       string         `xml:"Response"` // variable name to store response
+	Name                 string               `xml:"name,attr"`
+	DisplayName          string               `xml:"DisplayName"`
+	Request              CalloutRequest       `xml:"Request"`
+	Response             string               `xml:"Response"` // variable name to store response
 	HTTPTargetConnection HTTPTargetConnection `xml:"HTTPTargetConnection"`
 }
 
@@ -233,12 +235,54 @@ type FaultResponseSet struct {
 	Payload      string `xml:"Payload"`
 }
 
-// VerifyJWT holds parsed config for a <VerifyJWT> policy.
+// VerifyJWT holds parsed config for a <VerifyJWT> policy. Repeated elements
+// are kept as slices, and every element the gateway doesn't model is kept in
+// Other, so the transpiler can reject what it can't enforce.
 type VerifyJWT struct {
-	Algorithm string        `xml:"Algorithm"`
-	PublicKey VerifyJWTKey  `xml:"PublicKey"`
-	Issuer    string        `xml:"Issuer"`
-	Audience  string        `xml:"Audience"`
+	Algorithm                 string         `xml:"Algorithm"`
+	PublicKey                 []VerifyJWTKey `xml:"PublicKey"`
+	Issuer                    []XMLValue     `xml:"Issuer"`
+	Audience                  []XMLValue     `xml:"Audience"`
+	Subject                   []XMLValue     `xml:"Subject"`
+	AdditionalClaims          []JWTClaims    `xml:"AdditionalClaims"`
+	IgnoreUnresolvedVariables string         `xml:"IgnoreUnresolvedVariables"`
+	DisplayName               string         `xml:"DisplayName"`
+	Description               string         `xml:"Description"`
+	Properties                []XMLElement   `xml:"Properties"`
+	Other                     []XMLElement   `xml:",any"`
+}
+
+// XMLValue is an element holding either text or a ref attribute.
+type XMLValue struct {
+	Ref      string       `xml:"ref,attr"`
+	Text     string       `xml:",chardata"`
+	Attrs    []xml.Attr   `xml:",any,attr"`
+	Children []XMLElement `xml:",any"`
+}
+
+// XMLElement is an element kept unparsed.
+type XMLElement struct {
+	XMLName xml.Name
+	Attrs   []xml.Attr `xml:",any,attr"`
+	Inner   string     `xml:",innerxml"`
+}
+
+// JWTClaims is a VerifyJWT <AdditionalClaims> element.
+type JWTClaims struct {
+	Claims []JWTClaim   `xml:"Claim"`
+	Attrs  []xml.Attr   `xml:",any,attr"`
+	Other  []XMLElement `xml:",any"`
+}
+
+// JWTClaim is one <Claim name type array ref>value</Claim>.
+type JWTClaim struct {
+	Name     string       `xml:"name,attr"`
+	Type     string       `xml:"type,attr"`
+	Array    string       `xml:"array,attr"`
+	Ref      string       `xml:"ref,attr"`
+	Text     string       `xml:",chardata"`
+	Attrs    []xml.Attr   `xml:",any,attr"`
+	Children []XMLElement `xml:",any"`
 }
 
 // VerifyGoogleIDTokenPolicy holds parsed config for a <VerifyGoogleIDToken>
@@ -255,13 +299,18 @@ type GoogleIDTokenAllowed struct {
 
 // VerifyJWTKey holds either a static PEM value or a JWKS URI.
 type VerifyJWTKey struct {
-	Value string `xml:"Value"`
-	JWKS  JWKS   `xml:"JWKS"`
+	Value []XMLValue   `xml:"Value"`
+	JWKS  []JWKS       `xml:"JWKS"`
+	Attrs []xml.Attr   `xml:",any,attr"`
+	Other []XMLElement `xml:",any"`
 }
 
 // JWKS holds the JWKS URI for dynamic key fetching.
 type JWKS struct {
-	URI string `xml:"uri,attr"`
+	URI      string       `xml:"uri,attr"`
+	Text     string       `xml:",chardata"`
+	Attrs    []xml.Attr   `xml:",any,attr"`
+	Children []XMLElement `xml:",any"`
 }
 
 // JavaScriptCallout holds parsed config for a <Javascript> policy.
@@ -303,23 +352,29 @@ type VerifyAPIKeyRef struct {
 }
 
 // ExtractVariablesPolicy holds parsed config for an <ExtractVariables> policy.
+// Elements it doesn't model are kept in Other, so the transpiler can reject
+// sources the gateway can't read.
 type ExtractVariablesPolicy struct {
-	VariablePrefix           string                  `xml:"VariablePrefix"`
-	IgnoreUnresolvedVariables bool                   `xml:"IgnoreUnresolvedVariables"`
-	Headers                  []EVHeader              `xml:"Header"`
-	Variables                []EVVariable            `xml:"Variable"`
+	Source                    []XMLValue   `xml:"Source"`
+	VariablePrefix            string       `xml:"VariablePrefix"`
+	IgnoreUnresolvedVariables bool         `xml:"IgnoreUnresolvedVariables"`
+	Headers                   []EVHeader   `xml:"Header"`
+	Variables                 []EVVariable `xml:"Variable"`
+	DisplayName               string       `xml:"DisplayName"`
+	Description               string       `xml:"Description"`
+	Other                     []XMLElement `xml:",any"`
 }
 
 // EVHeader is a header extraction rule: header name + pattern with {var} placeholders.
 type EVHeader struct {
-	Name    string      `xml:"name,attr"`
-	Pattern EVPattern   `xml:"Pattern"`
+	Name     string      `xml:"name,attr"`
+	Patterns []EVPattern `xml:"Pattern"`
 }
 
-// EVVariable is a path/variable extraction rule.
+// EVVariable extracts from the flow variable Name.
 type EVVariable struct {
-	Name    string      `xml:"name,attr"`
-	Pattern EVPattern   `xml:"Pattern"`
+	Name     string      `xml:"name,attr"`
+	Patterns []EVPattern `xml:"Pattern"`
 }
 
 // EVPattern holds the extraction pattern and case-sensitivity flag.
@@ -357,8 +412,8 @@ type KVMPolicy struct {
 
 // KVMEntry is a static key-value pair in the map's initial entries.
 type KVMEntry struct {
-	Key   KVMKey   `xml:"Key"`
-	Value string   `xml:"Value"`
+	Key   KVMKey `xml:"Key"`
+	Value string `xml:"Value"`
 }
 
 // KVMKey holds the key parameter(s) for a KVM entry or get operation.

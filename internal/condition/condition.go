@@ -4,20 +4,20 @@
 // Apigee condition syntax (simplified BNF):
 //
 //	expr     = or_expr
-//	or_expr  = and_expr ("or" and_expr)*
-//	and_expr = unary_expr ("and" unary_expr)*
+//	or_expr  = and_expr (("or" | "||") and_expr)*
+//	and_expr = unary_expr (("and" | "&&") unary_expr)*
 //	unary_expr = "not" unary_expr | "!" unary_expr | primary
 //	primary  = "(" expr ")" | comparison
 //	comparison = operand op operand
 //	operand  = variable | string_literal | number_literal
 //	op       = "=" | "!=" | ">" | "<" | ">=" | "<=" |
-//	           "MatchesPath" | "Matches" | "JavaRegex" | "~" | "~/"
+//	           "MatchesPath" | "Matches" | "JavaRegex" | "StartsWith" |
+//	           "~" | "~/" | "~~" | "=|"
 package condition
 
 import (
 	"fmt"
 	"strings"
-	"unicode"
 )
 
 // Node is a node in the condition AST.
@@ -47,6 +47,9 @@ type Comparison struct {
 	Left  string // variable name, e.g. "request.verb"
 	Op    string // "=" | "!=" | "MatchesPath" | etc.
 	Right string // string or number literal (unquoted)
+	// Bare marks a variable used on its own as a boolean; the parser records
+	// it as Op "=" and Right "true".
+	Bare bool
 }
 
 func (Comparison) nodeTag() {}
@@ -54,11 +57,15 @@ func (Comparison) nodeTag() {}
 // Parse parses an Apigee condition expression string into an AST.
 // Returns an error if the expression is syntactically invalid.
 func Parse(expr string) (Node, error) {
-	expr = strings.TrimSpace(expr)
+	expr = strings.Trim(expr, " \t\n\r")
 	if expr == "" {
 		return nil, nil
 	}
-	p := &parser{tokens: tokenize(expr)}
+	tokens, err := tokenize(expr)
+	if err != nil {
+		return nil, err
+	}
+	p := &parser{tokens: tokens}
 	node, err := p.parseOr()
 	if err != nil {
 		return nil, err
@@ -71,33 +78,28 @@ func Parse(expr string) (Node, error) {
 
 // ---- tokenizer ----
 
-func tokenize(s string) []string {
+func tokenize(s string) ([]string, error) {
 	var tokens []string
 	i := 0
 	for i < len(s) {
-		// skip whitespace
-		if unicode.IsSpace(rune(s[i])) {
+		if IsSpace(s[i]) {
 			i++
 			continue
 		}
-		// quoted string
 		if s[i] == '"' || s[i] == '\'' {
-			quote := s[i]
-			j := i + 1
-			for j < len(s) && s[j] != quote {
-				if s[j] == '\\' {
-					j++
-				}
-				j++
+			_, end, err := ScanLiteral(s, i)
+			if err != nil {
+				return nil, err
 			}
-			tokens = append(tokens, s[i:j+1])
-			i = j + 1
+			tokens = append(tokens, s[i:end])
+			i = end
 			continue
 		}
 		// two-char operators
 		if i+1 < len(s) {
 			two := s[i : i+2]
-			if two == "==" || two == "!=" || two == ">=" || two == "<=" || two == "~/" || two == "~~" || two == "=|" {
+			if two == "==" || two == "!=" || two == ">=" || two == "<=" || two == "~/" || two == "~~" || two == "=|" ||
+				two == "&&" || two == "||" {
 				tokens = append(tokens, two)
 				i += 2
 				continue
@@ -117,7 +119,7 @@ func tokenize(s string) []string {
 		}
 		// word (variable, keyword, number)
 		j := i
-		for j < len(s) && !unicode.IsSpace(rune(s[j])) && !strings.ContainsRune("=!><()\"'~", rune(s[j])) {
+		for j < len(s) && !IsSpace(s[j]) && !strings.ContainsRune("=!><()\"'~", rune(s[j])) {
 			j++
 		}
 		if j > i {
@@ -129,7 +131,7 @@ func tokenize(s string) []string {
 			i++
 		}
 	}
-	return tokens
+	return tokens, nil
 }
 
 // ---- recursive-descent parser ----
@@ -157,7 +159,7 @@ func (p *parser) parseOr() (Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	for strings.EqualFold(p.peek(), "or") {
+	for strings.EqualFold(p.peek(), "or") || p.peek() == "||" {
 		p.consume()
 		right, err := p.parseAnd()
 		if err != nil {
@@ -173,7 +175,7 @@ func (p *parser) parseAnd() (Node, error) {
 	if err != nil {
 		return nil, err
 	}
-	for strings.EqualFold(p.peek(), "and") {
+	for strings.EqualFold(p.peek(), "and") || p.peek() == "&&" {
 		p.consume()
 		right, err := p.parseUnary()
 		if err != nil {
@@ -222,24 +224,67 @@ func isOperator(t string) bool {
 	return false
 }
 
+// isStructural reports whether t is a token that can't be an operand.
+func isStructural(t string) bool {
+	switch strings.ToLower(t) {
+	case "(", ")", "&&", "||", "!", "and", "or", "not":
+		return true
+	}
+	return isOperator(t)
+}
+
 func (p *parser) parseComparison() (Node, error) {
 	left := p.consume()
 	if left == "" {
 		return nil, fmt.Errorf("unexpected end of expression")
 	}
+	if isStructural(left) || left[0] == '"' || left[0] == '\'' {
+		return nil, fmt.Errorf("expected a variable name, got %q", left)
+	}
 	op := p.peek()
 	if !isOperator(op) {
 		// Boolean variable reference (e.g. "request.header.exists")
-		return Comparison{Left: left, Op: "=", Right: "true"}, nil
+		return Comparison{Left: left, Op: "=", Right: "true", Bare: true}, nil
 	}
 	p.consume() // consume operator
 	right := p.consume()
-	if right == "" {
+	if right == "" || isStructural(right) {
 		return nil, fmt.Errorf("expected right-hand operand after %q", op)
 	}
-	// Strip surrounding quotes from string literals.
-	if len(right) >= 2 && (right[0] == '"' || right[0] == '\'') {
-		right = right[1 : len(right)-1]
+	if right[0] == '"' || right[0] == '\'' {
+		v, _, err := ScanLiteral(right, 0)
+		if err != nil {
+			return nil, err
+		}
+		right = v
 	}
 	return Comparison{Left: left, Op: op, Right: right}, nil
+}
+
+// IsSpace reports whether c separates tokens in a condition. The when
+// evaluator uses the same set, so both parsers split a condition alike.
+func IsSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r'
+}
+
+// ScanLiteral reads the string literal whose opening quote is s[i] and
+// returns its value and the offset after the closing quote. A backslash
+// escapes only the delimiting quote; every other backslash is kept, so
+// regular expression escapes such as \d and \. reach the pattern unchanged.
+// The transpiler and the when evaluator both read literals with it.
+func ScanLiteral(s string, i int) (string, int, error) {
+	quote := s[i]
+	var b strings.Builder
+	for j := i + 1; j < len(s); j++ {
+		switch {
+		case s[j] == '\\' && j+1 < len(s) && s[j+1] == quote:
+			b.WriteByte(quote)
+			j++
+		case s[j] == quote:
+			return b.String(), j + 1, nil
+		default:
+			b.WriteByte(s[j])
+		}
+	}
+	return "", 0, fmt.Errorf("unterminated string literal at offset %d", i)
 }

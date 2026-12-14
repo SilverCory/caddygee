@@ -34,6 +34,9 @@ Built-in variables seeded by `flow_state` at request start:
 | Variable | Source |
 |---|---|
 | `environment.name` | `ENVIRONMENT_NAME` env var (set at provision time) |
+| `proxy.basepath`, `request.path`, `proxy.pathsuffix` | The request path, cleaned, with and without the `base_path` option. Read-only: `Set` doesn't change them |
+
+`GetString` formats booleans, numbers and JSON values as strings, since Apigee compares every variable as a string.
 
 ## Step 1 — Add XML Types
 
@@ -229,7 +232,7 @@ ConditionalHandler{
 
 At runtime the `when` module evaluates the Apigee condition expression against the current `FlowState` and only invokes the inner handler if it returns true.
 
-Conditions have access to all flow variables including `environment.name`, request headers (as `request.header.<Name>`), `request.verb`, etc. The full condition language is implemented in `internal/condition/`.
+Conditions have access to all flow variables including `environment.name`, request headers (as `request.header.<Name>`), `request.verb`, etc. The runtime evaluator is in `modules/apigeecompat/condition_eval.go`; see [the `when` reference](../policies.md#when) for operators and variables. `internal/condition/` translates flow conditions to Caddy matchers at transpile time.
 
 ## Debug Logging
 

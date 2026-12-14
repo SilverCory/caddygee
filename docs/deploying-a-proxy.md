@@ -95,18 +95,83 @@ A `200 OK` response for a fragment means the fragment passed all three validatio
 
 | Gate | What it checks |
 |------|---------------|
+| 0 | The fragment policy (below): the fragment only uses what the transpiler emits |
 | 1 | Fragment is valid Caddyfile syntax in isolation |
 | 2 | Merged config (all stored fragments + this one) is valid |
 | 3 | Caddy accepts the merged config via its admin API (auto-rolls back on failure) |
 
-Only after all three pass is the fragment written to GCS.
+Only after every gate passes is the fragment written to GCS.
+
+### Fragment policy
+
+Every tenant's fragment is merged into the gateway's single site block, so the server only accepts fragments limited to the tenant's own routes. `caddygee-cli transpile --fragment` output passes as long as the proxy has a base path other than `/` and its targets are external addresses. Hand-written fragments must follow the same rules.
+
+| Rule | Why |
+|---|---|
+| Only named matchers (`@name { ... }`) and `route` blocks at the top level | Site-level directives such as `bind`, `tls`, `log` or `handle_errors` change the listener for every tenant |
+| Every top-level route matches a fixed path prefix, not `/`, `*`, `/deploy` or `/health` | A catch-all route would run for other tenants' requests and the gateway's own endpoints |
+| Handlers are limited to `rewrite`, `reverse_proxy`, `respond`, `error`, `header` and the apigeecompat policies | Handlers such as `file_server`, `templates` and `metrics` expose the gateway's files, environment or traffic |
+| Matchers are limited to `path`, `path_regexp`, `method`, `header`, `header_regexp`, `query`, `host`, `not` and `expression`. Values other than regular expressions can't contain `{` or `}` | `file`, `vars`, `remote_ip` and the rest read the gateway's files or internal state; placeholders in values read its environment |
+| An `expression` may only combine `&&`, `\|\|`, `!`, the `method`, `path_regexp`, `header_regexp` and `header` functions with literal arguments, and `==`, `!=`, `startsWith`, `endsWith`, `contains` or `matches` on string literals and request placeholders | CEL's `ph()` reads any placeholder, including `env.*` and `file.*`, and CEL can build the name. Allowed placeholders, written `{name}` or `ph(req, 'name')` with a literal name: `http.request.method`, `http.request.host`, `http.request.uri`, `http.request.uri.path`, `http.request.uri.query`, `http.request.uri.query.<param>`, `http.request.header.<Field>` |
+| No `import`, `{$VAR}`, `{env.*}` or `{file.*}` | They read the gateway's files and environment |
+| Upstreams, `service_callout` targets and `verify_jwt` JWKS URLs are `host:port` with an external IP address or a fully qualified host name. No network prefix (`tcp/`, `unix/`), no loopback, link-local, private, CGNAT or unspecified address (including IPv4-mapped IPv6), no single-label, `localhost`, `*.local` or `*.internal` name, no placeholders. Names aren't resolved at deploy time | These reach the admin API, the deploy server or the metadata server, which holds the gateway's credentials. Caddy checks the resolved address again on every connection, see [Outbound connections from tenant routes](infrastructure.md#outbound-connections-from-tenant-routes) |
+| `reverse_proxy` may set only its upstreams, `header_up`, `header_down`, `flush_interval` and an `http` transport | Health checks, `dynamic` upstreams, `handle_response`, load balancing and other transports connect to or act on things the policy can't check |
+| The `http` transport may set only `tls`, `tls_server_name` (no placeholders), `tls_timeout`, `dial_timeout`, `dial_fallback_delay`, `response_header_timeout`, `expect_continue_timeout`, `keepalive*`, `compression`, `max_conns_per_host`, `versions 1.1 2`, `max_response_header`, `read_buffer` and `write_buffer` | `resolvers`, `network_proxy`, `forward_proxy_url`, `local_address` and `proxy_protocol` choose another address. `tls_insecure_skip_verify` and client certificates weaken TLS or read files |
+| `js_callout` can't set `lib_dir` | It reads files from the gateway |
+| `verify_google_idtoken` can't set `forward_token` | The caller's token has the gateway's audience, so the upstream could replay it against `/deploy` or other proxies |
+| A route using `google_auth` proxies only to its audience's host, over `https`, with any `tls_server_name` naming that host. `google_auth` and `service_callout` audiences are http(s) URLs and can't be the gateway's own `CADDYGEE_AUDIENCE`, in any spelling | The gateway's ID token authenticates as the gateway. The transport adds it only for the audience's host over verified TLS, so these routes would fail at runtime; a token for the gateway's audience would reach every tenant's routes |
+| At most 1 MiB, 20,000 tokens, 200 top-level routes and 100 upstreams (`reverse_proxy` upstreams, `service_callout` targets and `verify_jwt` JWKS URLs) | Every instance checks every stored fragment at cold start and on each sync, so one fragment's size sets how long that takes for every tenant. Split a larger proxy into several fragments |
+
+Stored fragments are checked again on every instance at cold start and on each sync. One that fails is left out of the running config, and the server logs a warning naming it.
+
+### Path ownership
+
+A project owns the path prefixes its routes match, and the ID token audiences its `google_auth` and `service_callout` policies use. No other project can route those prefixes or anything nested in them. Paths are compared without case, as Caddy matches them. Audiences are compared by host alone, ignoring scheme, port, case and a trailing dot, so `https://svc.example.com:443` is the same claim as `https://svc.example.com`.
+
+A top-level route's path must be a fixed prefix that Caddy matches literally, so the claim and Caddy's routing can't disagree:
+
+| Allowed | Refused (`400`) |
+|---|---|
+| Segments of ASCII letters, digits and `._~-`, such as `/orders/v2` | Glob and escape characters: `?`, `[`, `]`, `\`, `%`, and `*` anywhere but the end |
+| Ending in nothing, `/`, `/*` or `*` (`/orders`, `/orders/`, `/orders/*`, `/orders-*`) | Non-ASCII characters, empty segments (`//`), and `.` or `..` segments |
+
+The transpiler only emits base paths of this form. `CADDYGEE_PATH_OWNERS` entries follow the same rule.
+
+| Situation | Result |
+|---|---|
+| The operator assigned the prefix in `CADDYGEE_PATH_OWNERS` | Only that project can deploy it; others get `409` |
+| Unassigned, and no other project routes it | The deploy claims it |
+| Unassigned, and another project already routes it or a prefix containing it | `409` |
+| The project redeploys a fragment that routes the same path | It keeps its claim, with the original claim time |
+| The project moves a path to another of its services | It keeps its claim while either fragment routes it |
+| The project redeploys without a path, or deletes the fragment | The path is released, and any project can claim it |
+| Two stored fragments from different projects overlap, for example from before this check existed | Each path goes to the project that claimed it first. A fragment that lost any of its paths is dropped with a warning, but keeps the paths it won |
+
+A path's claim time is recorded when it is first claimed, not taken from the object, because GCS resets an object's creation time whenever it is overwritten. See [Path ownership records](infrastructure.md#path-ownership-records).
+
+The server wraps each fragment in a `handle` block matching only its own prefixes. A request routed into a fragment never reaches another project's routes. A request its routes don't answer gets a 404, as does any path no project owns.
+
+### Checking the bucket before an upgrade
+
+`caddygee-server check` reads every fragment in `CONFIG_BUCKET` and reports which ones the server would serve, and why it would drop the rest. It changes nothing. Run it with the new image and the gateway's settings before deploying a version with stricter checks:
+
+```bash
+docker run --rm \
+  -e CONFIG_BUCKET=<bucket> -e CADDYGEE_PATH_OWNERS="<owners>" \
+  -e GOOGLE_APPLICATION_CREDENTIALS=/adc.json \
+  -v "$HOME/.config/gcloud/application_default_credentials.json:/adc.json:ro" \
+  --entrypoint caddygee-server ghcr.io/silvercory/caddygee:<version> check
+```
+
+It exits `0` when every fragment would be served, `1` when some wouldn't, and `2` when it couldn't read the bucket.
 
 ### Error responses
 
 | Status | Meaning |
 |--------|---------|
-| `400` | Invalid `X-Service-Name` header, empty body, or fragment syntax error |
+| `400` | Invalid `X-Service-Name` header, empty body, fragment syntax error, or the fragment policy rejected it (the reason is in the response) |
 | `401` | Missing or invalid OIDC token, or the caller isn't in `CADDYGEE_ALLOWED_CALLERS` |
+| `409` | Another project owns one of the fragment's paths (see [Path ownership](#path-ownership)) |
 | `422` | Fragment is valid on its own but breaks the merged config |
 | `503` | Caddy rejected the reload (config was rolled back automatically) |
 | `404` | `DELETE` only: no fragment with that name for the caller's project |
@@ -181,7 +246,7 @@ No action needed here unless caddygee needs access to additional GCP resources.
 
 ### PEM public keys and JavaScript source
 
-When the transpiler emits `verify_jwt` with a `public_key` or `js_callout` with a `source` block, it uses Caddyfile backtick quoting so multi-line content is preserved literally. If you hand-edit a fragment or write one without the CLI, make sure these fields use backtick-quoted strings with **real newlines** — not JSON `\n` escape sequences.
+The transpiler quotes multi-line values such as `verify_jwt` `public_key` and `js_callout` `source` with backticks, or with double quotes when the value holds a backtick, so they are preserved literally. JavaScript that neither can carry is written as `source_base64`. See [Writing bundle values into the Caddyfile](dev/transpiler.md#writing-bundle-values-into-the-caddyfile). If you hand-edit a fragment or write one without the CLI, make sure these fields use backtick-quoted strings with **real newlines** — not JSON `\n` escape sequences.
 
 **Correct:**
 ```caddyfile

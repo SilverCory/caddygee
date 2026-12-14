@@ -19,6 +19,7 @@ dist/
 # Caddyfile outputs
 Caddyfile
 *.caddyfile
+!testdata/**/*.caddyfile
 
 # IDE
 .idea/

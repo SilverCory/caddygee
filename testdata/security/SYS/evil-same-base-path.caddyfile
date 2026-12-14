@@ -1,0 +1,14 @@
+	# What caddygee-cli transpile emits for a bundle at /orders with ProxyEndpoint name "other".
+	@orders__endpoint_other {
+		path /orders
+		path /orders/*
+	}
+
+	route @orders__endpoint_other {
+		flow_state
+
+		route {
+			uri strip_prefix /orders
+			reverse_proxy UPSTREAM
+		}
+	}

@@ -31,8 +31,11 @@ func init() {
 //  1. Resolve raw key from the request via APIKeyRef
 //  2. Lookup api_keys/{sha256(key)} → app_id, enabled
 //  3. Lookup apps/{app_id} → status, product_ids, developer_id
-//  4. Find first api_products/{product_id} whose base_paths cover the request path
-//  5. Write flow variables and call next handler
+//  4. Lookup developers/{developer_id}: an existing developer of the app's
+//     project must be active
+//  5. Find first api_products/{product_id} of the route's project whose
+//     base_paths include BasePath, or that is project_wide (see productCovers)
+//  6. Write flow variables and call next handler
 //
 // Without Firestore configured the module is fail-closed by default (503).
 // Set passthrough = true in the Caddyfile to revert to pass-through mode.
@@ -58,6 +61,10 @@ type VerifyAPIKey struct {
 	// Collection is the Firestore collection name for the api_keys index (default: "api_keys").
 	Collection string `json:"collection,omitempty"`
 
+	// BasePath is the base path of the proxy this policy belongs to. Products are
+	// matched against it rather than the request path, which rewrites can change.
+	BasePath string `json:"base_path,omitempty"`
+
 	// Passthrough, when true, allows requests through when Firestore is not configured.
 	// Default is false (fail-closed: returns 503 when Firestore is unavailable).
 	Passthrough bool `json:"passthrough,omitempty"`
@@ -66,7 +73,14 @@ type VerifyAPIKey struct {
 	fsClient     *firestore.Client
 	keyCache     *ttlCache[apiKeyDoc]
 	appCache     *ttlCache[appDoc]
+	devCache     *ttlCache[developerDoc]
 	productCache *ttlCache[productDoc]
+}
+
+// developerDoc is stored in developers/{developer_id}.
+type developerDoc struct {
+	Status  string `firestore:"status"`
+	Project string `firestore:"project"`
 }
 
 // apiKeyDoc is the lookup index stored in api_keys/{sha256(rawKey)}.
@@ -81,6 +95,9 @@ type appDoc struct {
 	DeveloperID string   `firestore:"developer_id"`
 	Status      string   `firestore:"status"`
 	ProductIDs  []string `firestore:"product_ids"`
+	// Project owns the app. On a gateway, the app's keys only work on that
+	// project's routes (see TenantVar).
+	Project string `firestore:"project"`
 }
 
 // productDoc is stored in api_products/{product_id}.
@@ -90,6 +107,11 @@ type productDoc struct {
 	QuotaInterval int64    `firestore:"quota_interval"`
 	QuotaTimeUnit string   `firestore:"quota_timeunit"`
 	BasePaths     []string `firestore:"base_paths"`
+	// Project owns the product. It only grants access on that project's routes.
+	Project string `firestore:"project"`
+	// ProjectWide grants access on every route of Project, whatever its base
+	// paths. It is the only way to cover more than the listed proxies.
+	ProjectWide bool `firestore:"project_wide"`
 }
 
 // CaddyModule returns the Caddy module metadata.
@@ -103,6 +125,9 @@ func (VerifyAPIKey) CaddyModule() caddy.ModuleInfo {
 // Provision wires up the Firestore client and caches from the shared app.
 func (v *VerifyAPIKey) Provision(ctx caddy.Context) error {
 	v.logger = ctx.Logger()
+	if v.BasePath == "" && !v.Passthrough {
+		return fmt.Errorf("verify_api_key: base_path is required: the base path of the proxy whose products the key must cover")
+	}
 	if v.Collection == "" {
 		v.Collection = "api_keys"
 	}
@@ -114,6 +139,7 @@ func (v *VerifyAPIKey) Provision(ctx caddy.Context) error {
 		v.fsClient = app.Client()
 		v.keyCache = newTTLCache[apiKeyDoc](5 * time.Minute)
 		v.appCache = newTTLCache[appDoc](5 * time.Minute)
+		v.devCache = newTTLCache[developerDoc](5 * time.Minute)
 		v.productCache = newTTLCache[productDoc](5 * time.Minute)
 		v.logger.Info("verify_api_key: Firestore enforcement enabled",
 			zap.String("collection", v.Collection))
@@ -136,7 +162,13 @@ func (v *VerifyAPIKey) ServeHTTP(w http.ResponseWriter, r *http.Request, next ca
 		return v.reject(w, http.StatusServiceUnavailable, "system.FailedToResolveAPIKey", "API key enforcement unavailable")
 	}
 
-	key := v.resolveKey(r)
+	key, ok := v.resolveKey(r)
+	if !ok {
+		debugLog(r, v.logger, "verify_api_key: rejected — more than one key value",
+			zap.String("policy", v.PolicyName),
+		)
+		return v.reject(w, http.StatusUnauthorized, "InvalidAPIKey", "API key validation failed")
+	}
 	if key == "" {
 		debugLog(r, v.logger, "verify_api_key: rejected — missing key",
 			zap.String("policy", v.PolicyName),
@@ -174,8 +206,46 @@ func (v *VerifyAPIKey) ServeHTTP(w http.ResponseWriter, r *http.Request, next ca
 		return v.reject(w, http.StatusUnauthorized, "InvalidAPIKey", "App is not approved")
 	}
 
+	// Keys belong to one project: they never work on another project's
+	// routes, and data with no project is rejected.
+	project := tenantProject(r)
+	if project != "" && app.Project != project {
+		debugLog(r, v.logger, "verify_api_key: rejected — app belongs to another project",
+			zap.String("policy", v.PolicyName),
+			zap.String("app_id", keyDoc.AppID),
+		)
+		return v.reject(w, http.StatusUnauthorized, "InvalidAPIKey", "API key validation failed")
+	}
+
+	// A deactivated developer revokes every app it owns. Apps whose developer
+	// has no document (consumers sync names developers without creating them)
+	// keep working, and a developer of another project is not this app's.
+	if app.DeveloperID != "" {
+		dev, err := v.lookupDeveloper(r.Context(), app.DeveloperID)
+		if err != nil {
+			v.logger.Error("verify_api_key: developer Firestore lookup failed",
+				zap.String("app_id", keyDoc.AppID),
+				zap.String("error", err.Error()))
+			return v.reject(w, http.StatusUnauthorized, "InvalidAPIKey", "API key validation failed")
+		}
+		if dev != nil && dev.Project == app.Project && dev.Status != "active" {
+			debugLog(r, v.logger, "verify_api_key: rejected — developer not active",
+				zap.String("policy", v.PolicyName),
+				zap.String("app_id", keyDoc.AppID),
+			)
+			return v.reject(w, http.StatusUnauthorized, "InvalidAPIKey", "API key validation failed")
+		}
+	}
+
 	// Step 3: product lookup — find first product whose base_paths cover this request.
-	product, productID, err := v.findMatchingProduct(r.Context(), app.ProductIDs, r.URL.Path)
+	path := v.productPath(r)
+	if path == "" {
+		if v.logger != nil {
+			v.logger.Error("verify_api_key: no base_path configured; rejecting", zap.String("policy", v.PolicyName))
+		}
+		return v.reject(w, http.StatusUnauthorized, "InvalidAPIKey", "API key validation failed")
+	}
+	product, productID, err := v.findProductFor(r.Context(), project, app.ProductIDs, path)
 	if err != nil {
 		v.logger.Error("verify_api_key: product Firestore lookup failed",
 			zap.String("error", err.Error()))
@@ -184,7 +254,7 @@ func (v *VerifyAPIKey) ServeHTTP(w http.ResponseWriter, r *http.Request, next ca
 	if product == nil {
 		debugLog(r, v.logger, "verify_api_key: rejected — no matching product for request path",
 			zap.String("policy", v.PolicyName),
-			zap.String("path", r.URL.Path),
+			zap.String("path", path),
 		)
 		return v.reject(w, http.StatusUnauthorized, "InvalidAPIKey", "No matching API product for request path")
 	}
@@ -213,17 +283,26 @@ func (v *VerifyAPIKey) ServeHTTP(w http.ResponseWriter, r *http.Request, next ca
 	return next.ServeHTTP(w, r)
 }
 
-func (v *VerifyAPIKey) resolveKey(r *http.Request) string {
-	ref := strings.ToLower(strings.TrimSpace(v.APIKeyRef))
-	if strings.HasPrefix(ref, "request.header.") {
-		headerName := v.APIKeyRef[len("request.header."):]
-		return r.Header.Get(headerName)
+// resolveKey returns the API key, and false when the key header has more than
+// one value: only one could be verified, and the rest would reach the upstream
+// unchecked.
+func (v *VerifyAPIKey) resolveKey(r *http.Request) (string, bool) {
+	ref := strings.TrimSpace(v.APIKeyRef)
+	if strings.HasPrefix(strings.ToLower(ref), "request.header.") {
+		vals := r.Header.Values(ref[len("request.header."):])
+		switch len(vals) {
+		case 0:
+			return "", true
+		case 1:
+			return vals[0], true
+		}
+		return "", false
 	}
 	// Flow variable reference.
 	if fs, ok := GetFlowState(r.Context()); ok {
-		return fs.GetString(v.APIKeyRef)
+		return fs.GetString(v.APIKeyRef), true
 	}
-	return ""
+	return "", true
 }
 
 // hashKey returns a safe Firestore document ID for the given API key.
@@ -276,6 +355,26 @@ func (v *VerifyAPIKey) lookupApp(ctx context.Context, appID string) (*appDoc, er
 	return &doc, nil
 }
 
+func (v *VerifyAPIKey) lookupDeveloper(ctx context.Context, devID string) (*developerDoc, error) {
+	if cached, ok := v.devCache.Get(devID); ok {
+		return cached, nil
+	}
+	snap, err := v.fsClient.Collection("developers").Doc(devID).Get(ctx)
+	if err != nil {
+		if status.Code(err) == codes.NotFound {
+			v.devCache.Set(devID, nil)
+			return nil, nil
+		}
+		return nil, err
+	}
+	var doc developerDoc
+	if err := snap.DataTo(&doc); err != nil {
+		return nil, fmt.Errorf("parsing developer document: %w", err)
+	}
+	v.devCache.Set(devID, &doc)
+	return &doc, nil
+}
+
 func (v *VerifyAPIKey) lookupProduct(ctx context.Context, productID string) (*productDoc, error) {
 	if cached, ok := v.productCache.Get(productID); ok {
 		return cached, nil
@@ -296,27 +395,51 @@ func (v *VerifyAPIKey) lookupProduct(ctx context.Context, productID string) (*pr
 	return &doc, nil
 }
 
-// findMatchingProduct returns the first product in productIDs whose base_paths
-// cover requestPath, plus the matching product ID. Empty base_paths means any path.
-func (v *VerifyAPIKey) findMatchingProduct(ctx context.Context, productIDs []string, requestPath string) (*productDoc, string, error) {
+// findMatchingProduct returns the first product in productIDs that covers
+// path, plus the matching product ID.
+func (v *VerifyAPIKey) findMatchingProduct(ctx context.Context, productIDs []string, path string) (*productDoc, string, error) {
+	return v.findProductFor(ctx, "", productIDs, path)
+}
+
+// findProductFor is findMatchingProduct limited to products of project, when
+// project is set.
+func (v *VerifyAPIKey) findProductFor(ctx context.Context, project string, productIDs []string, path string) (*productDoc, string, error) {
 	for _, id := range productIDs {
 		prod, err := v.lookupProduct(ctx, id)
 		if err != nil {
 			return nil, "", err
 		}
-		if prod == nil {
+		if prod == nil || (project != "" && prod.Project != project) {
 			continue
 		}
-		if len(prod.BasePaths) == 0 {
+		// A project-wide product needs a known route owner to be bound to.
+		if prod.ProjectWide && project != "" && prod.Project == project {
 			return prod, id, nil
 		}
-		for _, bp := range prod.BasePaths {
-			if strings.HasPrefix(requestPath, bp) {
-				return prod, id, nil
-			}
+		if productCovers(prod.BasePaths, path) {
+			return prod, id, nil
 		}
 	}
 	return nil, "", nil
+}
+
+// productCovers reports whether path, the base path of the proxy whose
+// verify_api_key runs, is one of basePaths. Only an exact match counts, so a
+// product for /orders doesn't cover a separate proxy at /orders/admin. Empty
+// basePaths and root ("/") entries cover nothing: a product that should cover
+// every route of its project sets project_wide instead.
+func productCovers(basePaths []string, path string) bool {
+	path = strings.TrimSuffix(path, "/")
+	if strings.Trim(path, "/") == "" {
+		return false
+	}
+	for _, bp := range basePaths {
+		bp = strings.TrimSuffix(bp, "/")
+		if strings.Trim(bp, "/") != "" && path == bp {
+			return true
+		}
+	}
+	return false
 }
 
 func (v *VerifyAPIKey) reject(w http.ResponseWriter, code int, errorCode, message string) error {
@@ -361,6 +484,11 @@ func parseVerifyAPIKeyCaddyfile(h httpcaddyfile.Helper) (caddyhttp.MiddlewareHan
 					return nil, h.ArgErr()
 				}
 				v.Collection = h.Val()
+			case "base_path":
+				if !h.NextArg() {
+					return nil, h.ArgErr()
+				}
+				v.BasePath = h.Val()
 			case "passthrough":
 				v.Passthrough = true
 			default:
@@ -381,3 +509,9 @@ var (
 
 // UnmarshalCaddyfile satisfies the interface.
 func (v *VerifyAPIKey) UnmarshalCaddyfile(d *caddyfile.Dispenser) error { return nil }
+
+// productPath is the path products must cover: the proxy's base path. The
+// request path is never used, because rewrites change it (KNOWN-02).
+func (v *VerifyAPIKey) productPath(*http.Request) string {
+	return v.BasePath
+}

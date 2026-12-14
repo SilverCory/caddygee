@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 
 	"github.com/caddyserver/caddy/v2"
 	"github.com/caddyserver/caddy/v2/caddyconfig/caddyfile"
@@ -25,20 +26,27 @@ func init() {
 // or Cloud Run service-to-service auth) using Google's public JWKS endpoint.
 //
 // On success it stores email, sub, and hd into flow state as
-// google_idtoken.<policy_name>.email / .sub / .hd.
-// On failure it writes a 401 response and does NOT call the next handler.
-// If AllowedEmails is non-empty and the caller's email is not in the list, a
-// 403 is returned instead.
+// google_idtoken.<policy_name>.email / .sub / .hd, and removes the
+// Authorization header unless ForwardToken is set.
+// On failure it writes a 401 response and does NOT call the next handler. A
+// caller whose email is not allowed gets a 403.
 type VerifyGoogleIDToken struct {
 	// PolicyName namespaces the flow variables set on success.
 	PolicyName string `json:"policy_name"`
 	// Audience is this service's own Cloud Run URL — the expected aud claim.
 	Audience string `json:"audience"`
-	// AllowedEmails, if non-empty, is an allowlist of caller service account emails.
-	// When empty, any Google-issued token with the correct audience is accepted.
+	// AllowedEmails lists the caller emails allowed, compared
+	// case-insensitively. An entry "*@<domain>" allows every email at exactly
+	// that domain. Required: anyone can mint a token for any audience.
 	AllowedEmails []string `json:"allowed_emails,omitempty"`
+	// ForwardToken keeps the verified token in the Authorization header for
+	// the next handlers. By default it is removed, because its audience is
+	// the gateway, so an upstream holding it could replay it to the gateway.
+	ForwardToken bool `json:"forward_token,omitempty"`
 
-	logger *zap.Logger
+	logger  *zap.Logger
+	exact   map[string]bool
+	domains map[string]bool
 }
 
 // googleIDTokenValidate is the token validation function. Replaced in unit tests.
@@ -76,14 +84,55 @@ func (v *VerifyGoogleIDToken) Provision(ctx caddy.Context) error {
 	if v.Audience == "" {
 		return fmt.Errorf("verify_google_idtoken: audience is required")
 	}
+	if len(v.AllowedEmails) == 0 {
+		return fmt.Errorf("verify_google_idtoken: allowed_emails is required: without it any Google account can call")
+	}
+	v.exact, v.domains = map[string]bool{}, map[string]bool{}
+	for _, e := range v.AllowedEmails {
+		local, domain, err := splitAllowedEmail(e)
+		if err != nil {
+			return fmt.Errorf("verify_google_idtoken: allowed_emails %q: %w", e, err)
+		}
+		if local == "*" {
+			v.domains[domain] = true
+		} else {
+			v.exact[local+"@"+domain] = true
+		}
+	}
 	return nil
+}
+
+// splitAllowedEmail splits an allowlist entry, lowercased, into its local part
+// ("*" for a whole-domain entry) and domain.
+func splitAllowedEmail(e string) (local, domain string, err error) {
+	e = strings.ToLower(strings.TrimSpace(e))
+	local, domain, ok := strings.Cut(e, "@")
+	if !ok || local == "" || domain == "" || strings.Contains(domain, "@") {
+		return "", "", fmt.Errorf("not an email address or *@<domain>")
+	}
+	if strings.Contains(domain, "*") || (local != "*" && strings.Contains(local, "*")) {
+		return "", "", fmt.Errorf("only a whole local part can be a wildcard, as in *@<domain>")
+	}
+	if strings.ContainsAny(e, " \t\r\n,") {
+		return "", "", fmt.Errorf("contains whitespace or a comma")
+	}
+	return local, domain, nil
+}
+
+func (v *VerifyGoogleIDToken) emailAllowed(email string) bool {
+	email = strings.ToLower(email)
+	if v.exact[email] {
+		return true
+	}
+	local, domain, ok := strings.Cut(email, "@")
+	return ok && local != "" && !strings.Contains(domain, "@") && v.domains[domain]
 }
 
 // ServeHTTP verifies the Google OIDC ID token and populates flow variables.
 func (v *VerifyGoogleIDToken) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp.Handler) error {
-	rawToken := extractBearer(r)
-	if rawToken == "" {
-		debugLog(r, v.logger, "verify_google_idtoken: rejected — no bearer token",
+	rawToken, ok := singleBearer(r)
+	if !ok {
+		debugLog(r, v.logger, "verify_google_idtoken: rejected — no single bearer token",
 			zap.String("policy", v.PolicyName))
 		return v.reject(w, http.StatusUnauthorized, "missing or malformed Authorization header")
 	}
@@ -95,19 +144,10 @@ func (v *VerifyGoogleIDToken) ServeHTTP(w http.ResponseWriter, r *http.Request, 
 		return v.reject(w, http.StatusUnauthorized, "unauthorized")
 	}
 
-	if len(v.AllowedEmails) > 0 {
-		allowed := false
-		for _, e := range v.AllowedEmails {
-			if e == email {
-				allowed = true
-				break
-			}
-		}
-		if !allowed {
-			debugLog(r, v.logger, "verify_google_idtoken: rejected — email not in allowlist",
-				zap.String("policy", v.PolicyName), zap.String("email", email))
-			return v.reject(w, http.StatusForbidden, "unauthorized")
-		}
+	if !v.emailAllowed(email) {
+		debugLog(r, v.logger, "verify_google_idtoken: rejected — email not in allowlist",
+			zap.String("policy", v.PolicyName), zap.String("email", email))
+		return v.reject(w, http.StatusForbidden, "unauthorized")
 	}
 
 	if fs, ok := GetFlowState(r.Context()); ok {
@@ -115,6 +155,9 @@ func (v *VerifyGoogleIDToken) ServeHTTP(w http.ResponseWriter, r *http.Request, 
 		fs.Set(prefix+"email", email)
 		fs.Set(prefix+"sub", sub)
 		fs.Set(prefix+"hd", hd)
+	}
+	if !v.ForwardToken {
+		r.Header.Del("Authorization")
 	}
 
 	debugLog(r, v.logger, "verify_google_idtoken: accepted",
@@ -153,6 +196,13 @@ func parseVerifyGoogleIDTokenCaddyfile(h httpcaddyfile.Helper) (caddyhttp.Middle
 					return nil, h.ArgErr()
 				}
 				v.AllowedEmails = append(v.AllowedEmails, args...)
+			case "forward_token":
+				if h.NextArg() {
+					return nil, h.ArgErr()
+				}
+				v.ForwardToken = true
+			default:
+				return nil, h.Errf("unrecognised subdirective %q", h.Val())
 			}
 		}
 	}

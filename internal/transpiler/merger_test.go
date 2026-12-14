@@ -1,18 +1,63 @@
 package transpiler_test
 
 import (
+	"caddygee/internal/transpiler"
+	_ "caddygee/modules/apigeecompat"
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/caddyserver/caddy/v2/caddyconfig/caddyfile"
 	"github.com/caddyserver/caddy/v2/caddyconfig/httpcaddyfile"
 	_ "github.com/caddyserver/caddy/v2/modules/standard"
-
-	"caddygee/internal/transpiler"
-	_ "caddygee/modules/apigeecompat"
 )
+
+func TestSecurity_SYS06_MergedConfigRejectsAmbiguousPathsFirst(t *testing.T) {
+	cfg := mergeAndAdapt(t, transpiler.Options{CloudRun: true})
+	apps, _ := cfg["apps"].(map[string]any)
+	httpApp, _ := apps["http"].(map[string]any)
+	servers, _ := httpApp["servers"].(map[string]any)
+	if len(servers) == 0 {
+		t.Fatalf("no servers in adapted config: %v", cfg)
+	}
+	for name, s := range servers {
+		routes, _ := s.(map[string]any)["routes"].([]any)
+		if len(routes) == 0 {
+			t.Fatalf("server %s has no routes", name)
+		}
+		first, _ := routes[0].(map[string]any)
+		if _, matched := first["match"]; matched {
+			t.Errorf("server %s: first route has a matcher; the path guard must run on every request", name)
+		}
+		handlers, _ := first["handle"].([]any)
+		// Only the access log may run before the guard, so rejected requests
+		// are logged.
+		if len(handlers) > 0 && handlers[0].(map[string]any)["handler"] == "access_log" {
+			handlers = handlers[1:]
+		}
+		if len(handlers) == 0 || handlers[0].(map[string]any)["handler"] != "reject_ambiguous_path" {
+			t.Errorf("server %s: first handler is %v, want reject_ambiguous_path ahead of every route", name, first["handle"])
+		}
+	}
+}
+
+func TestMergeForwardsDeployToDeployAddress(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "a.caddyfile"), []byte("route /a {\n\trespond a\n}"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for addr, want := range map[string]string{"": "reverse_proxy 127.0.0.1:9090", "127.0.0.1:9191": "reverse_proxy 127.0.0.1:9191"} {
+		out, err := transpiler.MergeFragments(dir, transpiler.Options{CloudRun: true, DeployAddress: addr})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out, "handle /deploy {\n\t\t"+want+"\n\t}") {
+			t.Errorf("DeployAddress %q: /deploy isn't forwarded with %q:\n%s", addr, want, out)
+		}
+	}
+}
 
 const verifyAPIKeyFragment = `
 	@api path /api/*
