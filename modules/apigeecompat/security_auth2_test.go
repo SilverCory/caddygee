@@ -137,7 +137,6 @@ func TestSecurity_AUTH14_UnverifiedEmailIsRejected(t *testing.T) {
 // --- AUTH-15 ---------------------------------------------------------------
 
 func TestSecurity_AUTH15_JWKSFetchDoesNotFollowRedirects(t *testing.T) {
-	securitytest.Open(t, "AUTH-15")
 	k, _, _ := authKeys(t)
 	body, _ := json.Marshal(jose.JSONWebKeySet{Keys: []jose.JSONWebKey{{Key: &k.PublicKey, KeyID: "a", Algorithm: "RS256", Use: "sig"}}})
 	var internalHits atomic.Int64

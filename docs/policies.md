@@ -318,7 +318,7 @@ verify_jwt {
 | Subdirective | Description |
 |---|---|
 | `algorithm RS256\|RS512` | JWT signing algorithm |
-| `jwks_uri <url>` | JWKS endpoint URL (mutually exclusive with `public_key`) |
+| `jwks_uri <url>` | JWKS endpoint URL (mutually exclusive with `public_key`). Fetched without following redirects, so use the final URL. Keys are cached for 5 minutes |
 | `public_key <pem>` | PEM-encoded RSA public key |
 | `issuer <string>` | Expected `iss` claim value |
 | `audience <string>` | Expected `aud` claim value (optional) |
