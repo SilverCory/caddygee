@@ -553,33 +553,52 @@ func mapFlow(flow apigee.Flow, mc *mapCtx, base string) (*Route, error) {
 	return route, nil
 }
 
-// normaliseCondition cleans up raw Apigee condition strings for use as bare
-// Caddyfile arguments. It strips outer parentheses (Apigee XML often wraps the
-// whole expression) and collapses internal whitespace including newlines so the
-// condition fits neatly on a single line.
+// normaliseCondition puts a multi-line Apigee condition on one line and strips
+// one pair of parentheses that wraps all of it. Whitespace and parentheses
+// inside string literals are left alone, so the when handler sees each
+// literal exactly as the bundle wrote it. A condition with an unterminated
+// literal is returned unchanged for the parser to refuse.
 func normaliseCondition(s string) string {
-	// Collapse all whitespace runs (including newlines from multi-line XML) to a single space.
-	fields := strings.Fields(s)
-	s = strings.Join(fields, " ")
-	// Strip a single layer of wrapping parentheses when they enclose the whole expression.
-	if len(s) >= 2 && s[0] == '(' && s[len(s)-1] == ')' {
-		inner := s[1 : len(s)-1]
-		// Only strip if parens are balanced (i.e. they really wrap the whole thing).
-		depth := 0
-		for _, ch := range inner {
-			if ch == '(' {
-				depth++
-			} else if ch == ')' {
-				depth--
-				if depth < 0 {
-					// Unbalanced — the outer parens are not a simple wrapper.
-					return s
-				}
+	var b strings.Builder
+	// wrapEnd is the offset in b of the ")" closing a "(" at offset 0.
+	depth, wrapEnd, pendingSpace := 0, -1, false
+	for i := 0; i < len(s); {
+		c := s[i]
+		if condition.IsSpace(c) {
+			pendingSpace = true
+			i++
+			continue
+		}
+		if pendingSpace && b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		pendingSpace = false
+		if c == '"' || c == '\'' {
+			_, end, err := condition.ScanLiteral(s, i)
+			if err != nil {
+				return s
+			}
+			b.WriteString(s[i:end])
+			i = end
+			continue
+		}
+		switch c {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 && wrapEnd == -1 {
+				wrapEnd = b.Len()
 			}
 		}
-		return inner
+		b.WriteByte(c)
+		i++
 	}
-	return s
+	out := b.String()
+	if len(out) >= 2 && out[0] == '(' && wrapEnd == len(out)-1 {
+		return strings.Trim(out[1:wrapEnd], " ")
+	}
+	return out
 }
 
 // errUnsupportedType marks a policy whose type has no gateway module.
@@ -693,7 +712,10 @@ func mapPolicyToHandler(pol apigee.Policy, bundle *apigee.Bundle, phase string) 
 			Config:     raw,
 		}, nil
 	case "ExtractVariables":
-		cfg := buildExtractVariablesConfig(pol)
+		cfg, err := buildExtractVariablesConfig(pol)
+		if err != nil {
+			return nil, err
+		}
 		raw, _ := json.Marshal(cfg)
 		return PolicyHandler{
 			Module:     "http.handlers.extract_vars",
@@ -920,26 +942,74 @@ type extractVariablesConfig struct {
 	Prefix           string            `json:"prefix,omitempty"`
 	HeaderPatterns   map[string]string `json:"header_patterns,omitempty"`
 	PathPatterns     []string          `json:"path_patterns,omitempty"`
+	VariablePatterns []variablePattern `json:"variable_patterns,omitempty"`
 	IgnoreUnresolved bool              `json:"ignore_unresolved,omitempty"`
 }
 
-func buildExtractVariablesConfig(pol apigee.Policy) extractVariablesConfig {
+type variablePattern struct {
+	Variable string `json:"variable"`
+	Pattern  string `json:"pattern"`
+}
+
+// buildExtractVariablesConfig maps an ExtractVariables policy. extract_vars
+// reads request headers and flow variables only, so any other source fails
+// the transpile rather than being read from the client's request.
+func buildExtractVariablesConfig(pol apigee.Policy) (extractVariablesConfig, error) {
 	ev := pol.ExtractVariables
 	cfg := extractVariablesConfig{
 		Prefix:           ev.VariablePrefix,
 		IgnoreUnresolved: ev.IgnoreUnresolvedVariables,
 	}
+	fail := func(format string, a ...any) (extractVariablesConfig, error) {
+		return extractVariablesConfig{}, fmt.Errorf(format, a...)
+	}
+	for _, o := range ev.Other {
+		return fail("<%s> is not supported by the gateway: extract_vars reads only <Header> and <Variable>", o.XMLName.Local)
+	}
+	if len(ev.Source) > 1 {
+		return fail("has more than one <Source>")
+	}
+	for _, s := range ev.Source {
+		for _, a := range s.Attrs {
+			if a.Name.Local != "clearPayload" || strings.TrimSpace(a.Value) != "false" {
+				return fail("<Source %s=%q> is not supported", a.Name.Local, a.Value)
+			}
+		}
+		if len(s.Children) > 0 || s.Ref != "" {
+			return fail("<Source> must name a message as text")
+		}
+		// The gateway runs ExtractVariables only in request flows, where
+		// message is the request.
+		switch src := strings.TrimSpace(s.Text); src {
+		case "", "request", "message":
+		default:
+			return fail("<Source>%s</Source> is not supported: the gateway can only extract from the request; use <Variable name> to read a flow variable such as %s.content", src, src)
+		}
+	}
 	for _, h := range ev.Headers {
+		if len(h.Patterns) != 1 {
+			return fail("<Header name=%q> needs exactly one <Pattern>", h.Name)
+		}
+		name := strings.ToLower(strings.TrimSpace(h.Name))
+		if _, dup := cfg.HeaderPatterns[name]; dup {
+			return fail("<Header name=%q> appears more than once", h.Name)
+		}
 		if cfg.HeaderPatterns == nil {
 			cfg.HeaderPatterns = make(map[string]string)
 		}
-		cfg.HeaderPatterns[strings.ToLower(h.Name)] = h.Pattern.Value
+		cfg.HeaderPatterns[name] = h.Patterns[0].Value
 	}
 	for _, v := range ev.Variables {
-		_ = v.Name // the variable name is the source (e.g. "proxy.pathsuffix")
-		cfg.PathPatterns = append(cfg.PathPatterns, v.Pattern.Value)
+		if len(v.Patterns) != 1 {
+			return fail("<Variable name=%q> needs exactly one <Pattern>", v.Name)
+		}
+		name := strings.TrimSpace(v.Name)
+		if err := condition.CheckExtractSource(name); err != nil {
+			return fail("<Variable name=%q>: %v", v.Name, err)
+		}
+		cfg.VariablePatterns = append(cfg.VariablePatterns, variablePattern{Variable: name, Pattern: v.Patterns[0].Value})
 	}
-	return cfg
+	return cfg, nil
 }
 
 // quotaConfig is the JSON shape consumed by quota.

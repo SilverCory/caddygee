@@ -9,7 +9,7 @@
 | Affects | release |
 | Attacker | unauthenticated internet client |
 | CWE | CWE-863 Incorrect Authorization |
-| Status | Open |
+| Status | Fixed on release (one literal scanner for flow matchers and `when`: only the delimiting quote is escaped, whitespace in literals kept) |
 
 ## Summary
 The TRN-11 fix made `condition.Parse` remove the backslash from every `\x` pair in a string literal. Flow conditions are translated from that parsed value, so a JavaRegex `"/users/\d+"` becomes the RE2 pattern `/users/d+` and `"/a\.css"` becomes `/a.css`. The `when` evaluator, which runs the same conditions on steps, keeps every backslash except `\"`. A flow that guards `/users/{id}` with an auth step no longer matches `/users/42`, and the request goes to the next flow without that auth. Separately, `normaliseCondition` collapses runs of whitespace inside quoted literals in step, RouteRule and TargetEndpoint flow conditions.

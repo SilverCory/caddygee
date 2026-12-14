@@ -170,7 +170,7 @@ The condition is parsed once when the config loads. A condition the evaluator ca
 | `~/` | `MatchesPath`, `LikePath` | Path glob: `*` matches within one segment, a `**` segment matches zero or more segments. `**` inside a segment fails to parse |
 | `AND` `OR` `NOT` | `&&`, `\|\|`, `!` | `NOT` binds tightest, then `AND`, then `OR`. Parentheses group |
 
-Compare with the unquoted word `null` to test whether a variable is unset or empty. Strings take double or single quotes; `\"` inside a string is a literal quote. All matching runs in time linear in the request path for a given pattern.
+Compare with the unquoted word `null` to test whether a variable is unset or empty. Strings take double or single quotes. A backslash escapes only the quote that delimits the string (`\"` in `"..."`, `\'` in `'...'`); every other backslash is kept, so regular expression escapes such as `\d`, `\.`, `\s` and `\\` reach the pattern unchanged. Whitespace inside a string is kept exactly. Flow conditions use the same rules (see [Condition Translation](dev/transpiler.md#condition-translation-internalcondition)). All matching runs in time linear in the request path for a given pattern.
 
 | Variable | Value |
 |---|---|
@@ -196,7 +196,7 @@ when request.verb = "POST" AND proxy.pathsuffix = "/graphql" {
 }
 ```
 
-The condition is the arguments to `when`. The transpiler writes it as one quoted token, which is taken as the whole condition. In a hand-written `when`, quoted arguments stay string literals.
+The condition is the arguments to `when`. The transpiler writes it as one quoted token, which is taken as the whole condition. It collapses whitespace and strips one pair of wrapping parentheses outside string literals only, so each literal reaches `when` exactly as the bundle wrote it. In a hand-written `when`, quoted arguments stay string literals.
 
 ---
 
@@ -604,17 +604,23 @@ verify_api_key {
 
 **File:** `modules/apigeecompat/extract_variables.go`
 **Apigee equivalent:** `ExtractVariables` policy
-**Tests:** `extract_variables_test.go`
+**Tests:** `extract_variables_test.go`, `extract_variables_source_test.go`
 
-Extracts values from request headers or the request path using `{varname}` placeholder
-patterns and stores them as flow variables under a configured prefix. `*` in a path
-pattern matches one path segment without capturing.
+Extracts values from request headers, a named variable or the request path using `{varname}` placeholder
+patterns and stores them as flow variables under a configured prefix. `*` in a pattern
+matches one path segment without capturing.
 
 ```caddyfile
 # Header extraction: "Bearer abc123" → auth.clienttoken = "abc123"
 extract_vars {
     prefix         auth
     header_pattern authorization "Bearer {clienttoken}"
+}
+
+# Variable extraction: a ServiceCallout's body "status=ok" → auth.result = "ok"
+extract_vars {
+    prefix           auth
+    variable_pattern calloutResponse.content "status={result}"
 }
 
 # Path extraction: "/passes/v1/passes/x/sn123" → applepass.serialnumber = "sn123"
@@ -628,7 +634,21 @@ extract_vars {
 |---|---|
 | `prefix <string>` | Namespace for extracted variables, e.g. `auth` → `auth.clienttoken` |
 | `header_pattern <name> <pattern>` | Extract from a request header using `{var}` placeholders |
+| `variable_pattern <variable> <pattern>` | Extract from a variable, resolved as in [`when`](#when): a supported `request.*` variable, `proxy.pathsuffix`, `proxy.basepath`, `client.ip`, `environment.name`, or a flow variable an earlier policy set. Nothing is extracted when it is empty. Provisioning fails for `response.*`, `message.*`, `error.*`, unsupported `request.*` variables and other Apigee built-ins the gateway doesn't set |
 | `path_pattern <pattern>` | Extract from the request path; `*` matches one segment without capturing |
+
+### ExtractVariables transpilation
+
+`extract_vars` never reads anything but the request and flow variables, so the transpiler refuses any source it can't map exactly. A value the policy expects from a callout or token is never taken from a client header.
+
+| Apigee | Result |
+|---|---|
+| `<Source>` absent, `request` or `message` | Accepted. The gateway runs ExtractVariables only in request flows, where `message` is the request |
+| `<Source>` naming anything else (`response`, `calloutResponse`, ...) | Transpile error. Read a callout's body with `<Variable name="calloutResponse.content">` instead |
+| `<Source clearPayload="true">` | Transpile error |
+| `<Header name>` with one `<Pattern>` | `header_pattern`. A repeated header name or several `<Pattern>`s is a transpile error |
+| `<Variable name>` with one `<Pattern>` | `variable_pattern`, reading that variable. A name `variable_pattern` refuses is a transpile error |
+| `<URIPath>`, `<QueryParam>`, `<FormParam>`, `<JSONPayload>`, `<XMLPayload>`, any other element | Transpile error |
 
 ---
 

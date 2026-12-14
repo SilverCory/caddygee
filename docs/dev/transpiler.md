@@ -144,6 +144,17 @@ These fail the transpile: `environment.name` (a matcher can't read flow variable
 
 `condition.MatchesPathRegexp` exposes the glob translation for the runtime `when` evaluator.
 
+String literals are read by `condition.ScanLiteral`, which the `when` evaluator also uses, so a flow condition and the same condition on a step mean the same thing:
+
+| Rule | Why |
+|---|---|
+| A backslash escapes only the delimiting quote; every other backslash is kept | `~~ "/users/\d+"` must stay a digit class, and `\.` a literal dot. Removing backslashes would make a flow skip the paths its auth steps were written for |
+| Tokens are separated by space, tab, CR and LF only | Both parsers split a condition at the same places |
+| Whitespace inside a literal is kept; `normaliseCondition` collapses it and strips wrapping parentheses only outside literals | `"a  b"` must not reach `when` as `"a b"` |
+| A backslash before the closing quote leaves the literal unterminated, and the transpile fails | `"a\\"` can't be read two ways |
+
+`FuzzTRN2JavaRegexFlowAgreesWithWhen` (`modules/apigeecompat`) and `FuzzTRN2StepConditionReachesWhenUnchanged` (`internal/transpiler`) check both evaluators agree.
+
 ## Failing closed
 
 `Transpile` collects every problem in the bundle and reports them together. Nothing is emitted as a comment in place of a policy or condition.
@@ -156,6 +167,7 @@ These fail the transpile: `environment.name` (a matcher can't read flow variable
 | Two policy files with the same `name` | Parse error | None |
 | `Javascript` whose resource can't be read | Error | None |
 | Flow condition not translatable exactly | Error showing the condition | None |
+| `ExtractVariables` reading anything but request headers or a readable variable: `<Source>` other than `request`/`message`, `<URIPath>`, `<QueryParam>`, payloads, `<Variable name="response.*">` (see [ExtractVariables transpilation](../policies.md#extractvariables-transpilation)) | Error naming the policy | None |
 | Target flow condition that doesn't parse | Error naming the target endpoint and flow | None |
 | Non-`AssignMessage` step in a response flow (the gateway can only change the response with `assign_message`) | Error naming the policy | None |
 | `AssignMessage` whose `AssignTo type` differs from the phase it runs in | Error naming the policy | None |

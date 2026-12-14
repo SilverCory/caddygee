@@ -99,7 +99,7 @@ func TestSecurity_TRN01_ValuesRoundTrip(t *testing.T) {
 			}
 			want := v
 			if c.name == "step condition" {
-				want = `request.header.x = "` + strings.Join(strings.Fields(v), " ") + `"`
+				want = `request.header.x = "` + v + `"`
 			}
 			got := trnHandlerValues(t, frag, c.handler, c.key)
 			if len(got) != 1 || got[0] != want {

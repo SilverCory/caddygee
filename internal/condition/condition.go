@@ -18,7 +18,6 @@ package condition
 import (
 	"fmt"
 	"strings"
-	"unicode"
 )
 
 // Node is a node in the condition AST.
@@ -58,7 +57,7 @@ func (Comparison) nodeTag() {}
 // Parse parses an Apigee condition expression string into an AST.
 // Returns an error if the expression is syntactically invalid.
 func Parse(expr string) (Node, error) {
-	expr = strings.TrimSpace(expr)
+	expr = strings.Trim(expr, " \t\n\r")
 	if expr == "" {
 		return nil, nil
 	}
@@ -83,26 +82,17 @@ func tokenize(s string) ([]string, error) {
 	var tokens []string
 	i := 0
 	for i < len(s) {
-		// skip whitespace
-		if unicode.IsSpace(rune(s[i])) {
+		if IsSpace(s[i]) {
 			i++
 			continue
 		}
-		// quoted string
 		if s[i] == '"' || s[i] == '\'' {
-			quote := s[i]
-			j := i + 1
-			for j < len(s) && s[j] != quote {
-				if s[j] == '\\' {
-					j++
-				}
-				j++
+			_, end, err := ScanLiteral(s, i)
+			if err != nil {
+				return nil, err
 			}
-			if j >= len(s) {
-				return nil, fmt.Errorf("unterminated string literal at offset %d", i)
-			}
-			tokens = append(tokens, s[i:j+1])
-			i = j + 1
+			tokens = append(tokens, s[i:end])
+			i = end
 			continue
 		}
 		// two-char operators
@@ -129,7 +119,7 @@ func tokenize(s string) ([]string, error) {
 		}
 		// word (variable, keyword, number)
 		j := i
-		for j < len(s) && !unicode.IsSpace(rune(s[j])) && !strings.ContainsRune("=!><()\"'~", rune(s[j])) {
+		for j < len(s) && !IsSpace(s[j]) && !strings.ContainsRune("=!><()\"'~", rune(s[j])) {
 			j++
 		}
 		if j > i {
@@ -261,24 +251,40 @@ func (p *parser) parseComparison() (Node, error) {
 	if right == "" || isStructural(right) {
 		return nil, fmt.Errorf("expected right-hand operand after %q", op)
 	}
-	// Strip surrounding quotes from string literals and unescape them.
-	if len(right) >= 2 && (right[0] == '"' || right[0] == '\'') {
-		right = unescapeLiteral(right[1 : len(right)-1])
+	if right[0] == '"' || right[0] == '\'' {
+		v, _, err := ScanLiteral(right, 0)
+		if err != nil {
+			return nil, err
+		}
+		right = v
 	}
 	return Comparison{Left: left, Op: op, Right: right}, nil
 }
 
-// unescapeLiteral removes the backslash from each \x pair in a string literal.
-func unescapeLiteral(s string) string {
-	if !strings.Contains(s, `\`) {
-		return s
-	}
+// IsSpace reports whether c separates tokens in a condition. The when
+// evaluator uses the same set, so both parsers split a condition alike.
+func IsSpace(c byte) bool {
+	return c == ' ' || c == '\t' || c == '\n' || c == '\r'
+}
+
+// ScanLiteral reads the string literal whose opening quote is s[i] and
+// returns its value and the offset after the closing quote. A backslash
+// escapes only the delimiting quote; every other backslash is kept, so
+// regular expression escapes such as \d and \. reach the pattern unchanged.
+// The transpiler and the when evaluator both read literals with it.
+func ScanLiteral(s string, i int) (string, int, error) {
+	quote := s[i]
 	var b strings.Builder
-	for i := 0; i < len(s); i++ {
-		if s[i] == '\\' && i+1 < len(s) {
-			i++
+	for j := i + 1; j < len(s); j++ {
+		switch {
+		case s[j] == '\\' && j+1 < len(s) && s[j+1] == quote:
+			b.WriteByte(quote)
+			j++
+		case s[j] == quote:
+			return b.String(), j + 1, nil
+		default:
+			b.WriteByte(s[j])
 		}
-		b.WriteByte(s[i])
 	}
-	return b.String()
+	return "", 0, fmt.Errorf("unterminated string literal at offset %d", i)
 }

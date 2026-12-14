@@ -12,6 +12,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
+
+	"caddygee/internal/condition"
 )
 
 // Bounds on bundle-supplied conditions, so a hostile bundle can't make parsing
@@ -168,7 +170,7 @@ func lexCondition(s string) ([]condToken, error) {
 	for i := 0; i < len(s); {
 		c := s[i]
 		switch {
-		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
+		case condition.IsSpace(c):
 			i++
 			continue
 		case c == '(':
@@ -180,29 +182,12 @@ func lexCondition(s string) ([]condToken, error) {
 			i++
 			continue
 		case c == '"' || c == '\'':
-			// Only \<quote> is an escape, so regexp backslashes survive.
-			var b strings.Builder
-			j := i + 1
-			closed := false
-			for j < len(s) {
-				if s[j] == '\\' && j+1 < len(s) && s[j+1] == c {
-					b.WriteByte(c)
-					j += 2
-					continue
-				}
-				if s[j] == c {
-					closed = true
-					j++
-					break
-				}
-				b.WriteByte(s[j])
-				j++
+			lit, end, err := condition.ScanLiteral(s, i)
+			if err != nil {
+				return nil, err
 			}
-			if !closed {
-				return nil, fmt.Errorf("unterminated string at offset %d", i)
-			}
-			toks = append(toks, condToken{tokString, b.String()})
-			i = j
+			toks = append(toks, condToken{tokString, lit})
+			i = end
 			continue
 		}
 		matched := false
@@ -391,7 +376,7 @@ func (p *condParser) parseComparison() (condNode, error) {
 		return nil, fmt.Errorf("expected a variable name, found %q", t.text)
 	}
 	name := t.text
-	if err := checkVariableName(name); err != nil {
+	if err := condition.CheckRequestVariable(name); err != nil {
 		return nil, err
 	}
 	p.pos++
@@ -459,25 +444,6 @@ func (p *condParser) parseComparison() (condNode, error) {
 		n.match = re.MatchString
 	}
 	return n, nil
-}
-
-// checkVariableName rejects request variables the evaluator can't resolve, so
-// a condition on them fails closed instead of comparing against "".
-func checkVariableName(name string) error {
-	lower := strings.ToLower(name)
-	if !strings.HasPrefix(lower, "request.") {
-		return nil
-	}
-	switch lower {
-	case "request.verb", "request.path", "request.uri", "request.querystring", "request.url.path":
-		return nil
-	}
-	for _, pfx := range []string{"request.header.", "request.queryparam."} {
-		if strings.HasPrefix(lower, pfx) && len(lower) > len(pfx) {
-			return nil
-		}
-	}
-	return fmt.Errorf("unsupported variable %q", name)
 }
 
 // The matchers below use the greedy wildcard algorithm, which backtracks only

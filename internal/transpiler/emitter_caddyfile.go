@@ -501,6 +501,9 @@ func (e *cfEmitter) handler(h Handler, indent string) {
 				for _, p := range cfg.PathPatterns {
 					e.line(in, "path_pattern", e.str(f("Variable pattern"), p))
 				}
+				for _, vp := range cfg.VariablePatterns {
+					e.line(in, "variable_pattern", e.arg(f("Variable name"), vp.Variable), e.str(f("Variable pattern"), vp.Pattern))
+				}
 				e.line(indent, "}")
 				return
 			}

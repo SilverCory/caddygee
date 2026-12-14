@@ -345,7 +345,7 @@ func TestParse_LiteralEscapes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := node.(condition.Comparison).Right; got != `a"b\c` {
-		t.Errorf("literal = %q, want %q", got, `a"b\c`)
+	if got := node.(condition.Comparison).Right; got != `a"b\\c` {
+		t.Errorf("literal = %q, want %q", got, `a"b\\c`)
 	}
 }

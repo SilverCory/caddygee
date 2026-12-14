@@ -79,7 +79,6 @@ func trn2Transpile(t *testing.T, dir string, skip ...string) (string, error) {
 // ---------------------------------------------------------------------------
 
 func TestSecurity_TRN16_RegexEscapesKeptInFlowConditions(t *testing.T) {
-	securitytest.Open(t, "TRN-16")
 	t.Run("digit class", func(t *testing.T) {
 		be := newTRNBackend(t, "be")
 		url, ok := trnServeBundle(t, trnBundle{Base: "/orders", Target: be.URL,
@@ -181,7 +180,6 @@ func TestSecurity_TRN18_NestedBasePathRoutesToMostSpecificEndpoint(t *testing.T)
 // ---------------------------------------------------------------------------
 
 func TestSecurity_TRN19_ExtractVariablesDoesNotReadClientForOtherSources(t *testing.T) {
-	securitytest.Open(t, "TRN-19")
 	cases := []struct {
 		name, ev, cond, path string
 		hdr                  map[string]string
