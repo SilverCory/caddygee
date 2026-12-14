@@ -18,6 +18,8 @@ import (
 	"github.com/go-jose/go-jose/v4"
 	"github.com/go-jose/go-jose/v4/jwt"
 	"go.uber.org/zap"
+
+	"caddygee/internal/dialguard"
 )
 
 func init() {
@@ -99,7 +101,11 @@ func (v *VerifyJWT) Provision(ctx caddy.Context) error {
 		return fmt.Errorf("verify_jwt: %w", err)
 	}
 	// C3: provisioned HTTP client with timeout for JWKS fetches.
-	v.jwksClient = &http.Client{Timeout: 10 * time.Second}
+	guard, err := dialguard.FromEnv()
+	if err != nil {
+		return fmt.Errorf("verify_jwt: %w", err)
+	}
+	v.jwksClient = &http.Client{Timeout: 10 * time.Second, Transport: guard.HTTPTransport()}
 	return nil
 }
 

@@ -1,21 +1,25 @@
 package main
 
 import (
-	"slices"
-
-	"caddygee/modules/apigeecompat"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os/exec"
 	"reflect"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 	"time"
 
 	"github.com/caddyserver/caddy/v2/caddyconfig/caddyfile"
+
+	"caddygee/internal/dialguard"
+	"caddygee/modules/apigeecompat"
 )
 
 // A tenant's fragment is pasted into the gateway's one site block, so anything
@@ -366,18 +370,8 @@ func checkHandler(name string, h map[string]any, up upstreamPolicy) error {
 	}
 	switch name {
 	case "reverse_proxy":
-		if h["dynamic_upstreams"] != nil {
-			return policyErr("reverse_proxy: dynamic upstreams are not allowed")
-		}
-		if t, _ := h["transport"].(map[string]any); t != nil && t["protocol"] != "http" {
-			return policyErr("reverse_proxy: only the http transport is allowed")
-		}
-		ups, _ := h["upstreams"].([]any)
-		for _, u := range ups {
-			dial, _ := u.(map[string]any)["dial"].(string)
-			if err := up.check(dial); err != nil {
-				return err
-			}
+		if err := checkReverseProxy(h, up); err != nil {
+			return err
 		}
 	case "kvm", "quota", "verify_api_key":
 		if h["collection"] != nil {
@@ -410,21 +404,114 @@ func checkHandler(name string, h map[string]any, up upstreamPolicy) error {
 func checkURL(what string, v any, up upstreamPolicy) error {
 	raw, _ := v.(string)
 	u, err := url.Parse(raw)
-	if err != nil || u.Host == "" || (u.Scheme != "http" && u.Scheme != "https") {
+	if err != nil || u.Host == "" || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") {
 		return policyErr("%s must be an absolute http(s) URL", what)
 	}
-	if err := up.check(u.Host); err != nil {
+	port := u.Port()
+	if port == "" {
+		port = map[string]string{"http": "80", "https": "443"}[u.Scheme]
+	}
+	if err := up.check(net.JoinHostPort(u.Hostname(), port)); err != nil {
 		return policyErr("%s: %s", what, err.(*errPolicy).reason)
 	}
 	return nil
 }
 
-// checkUpstream rejects upstreams on the gateway itself or its private
-// network: loopback (the admin API and deploy server), link-local (the
-// metadata server), private and unspecified addresses, Unix sockets, internal
-// names, and placeholders that could choose the address per request.
-// Hostnames are resolved and checked too. A name that later resolves
-// somewhere else (DNS rebinding) isn't caught here.
+// Keys a fragment's reverse_proxy may set. Anything that picks another
+// address to connect to (health checks, forward proxies, resolvers, dynamic
+// upstreams, local_address) or another protocol is left out.
+var (
+	reverseProxyKeys = keySet("handler", "upstreams", "transport", "headers", "flush_interval")
+	transportKeys    = keySet("protocol", "tls", "dial_timeout", "dial_fallback_delay", "response_header_timeout",
+		"expect_continue_timeout", "keep_alive", "compression", "max_conns_per_host", "versions",
+		"max_response_header_size", "read_buffer_size", "write_buffer_size")
+	transportTLSKeys = keySet("server_name", "handshake_timeout")
+	keepAliveKeys    = keySet("enabled", "probe_interval", "max_idle_conns", "max_idle_conns_per_host", "idle_timeout")
+)
+
+func keySet(keys ...string) map[string]bool {
+	m := map[string]bool{}
+	for _, k := range keys {
+		m[k] = true
+	}
+	return m
+}
+
+func unknownKey(m map[string]any, allowed map[string]bool) string {
+	for k := range m {
+		if !allowed[k] {
+			return k
+		}
+	}
+	return ""
+}
+
+func checkReverseProxy(h map[string]any, up upstreamPolicy) error {
+	if k := unknownKey(h, reverseProxyKeys); k != "" {
+		return policyErr("reverse_proxy: %s is not allowed", k)
+	}
+	if t, ok := h["transport"]; ok {
+		if err := checkTransport(t); err != nil {
+			return err
+		}
+	}
+	ups, _ := h["upstreams"].([]any)
+	if len(ups) == 0 {
+		return policyErr("reverse_proxy: an upstream address is required")
+	}
+	for _, u := range ups {
+		um, _ := u.(map[string]any)
+		if k := unknownKey(um, keySet("dial")); k != "" {
+			return policyErr("reverse_proxy: upstream %s is not allowed", k)
+		}
+		dial, _ := um["dial"].(string)
+		if err := up.check(dial); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func checkTransport(v any) error {
+	t, ok := v.(map[string]any)
+	if !ok || t["protocol"] != "http" {
+		return policyErr("reverse_proxy: only the http transport is allowed")
+	}
+	if k := unknownKey(t, transportKeys); k != "" {
+		return policyErr("reverse_proxy: transport option %s is not allowed", k)
+	}
+	if tls, ok := t["tls"]; ok {
+		tm, ok := tls.(map[string]any)
+		if !ok {
+			return policyErr("reverse_proxy: malformed tls options")
+		}
+		if k := unknownKey(tm, transportTLSKeys); k != "" {
+			return policyErr("reverse_proxy: tls option %s is not allowed", k)
+		}
+		if sn, _ := tm["server_name"].(string); strings.ContainsAny(sn, "{}") {
+			return policyErr("reverse_proxy: placeholders are not allowed in the TLS server name")
+		}
+	}
+	if ka, ok := t["keep_alive"]; ok {
+		km, ok := ka.(map[string]any)
+		if !ok || unknownKey(km, keepAliveKeys) != "" {
+			return policyErr("reverse_proxy: keep_alive option is not allowed")
+		}
+	}
+	if vs, ok := t["versions"]; ok {
+		if err := checkStringList(vs, func(s string) bool { return s == "1.1" || s == "2" }); err != nil {
+			return policyErr("reverse_proxy: only HTTP versions 1.1 and 2 are allowed")
+		}
+	}
+	return nil
+}
+
+var dnsLabel = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`)
+
+// check accepts host:port with an external IP address or a DNS name. It
+// doesn't resolve names: the gateway's dial guard checks the address Caddy
+// connects to, so a name that resolves to an internal address later still
+// can't reach it. Rejecting names here gives a clearer error.
 func (up upstreamPolicy) check(dial string) error {
 	if dial == "" {
 		return policyErr("upstream has no address")
@@ -432,44 +519,51 @@ func (up upstreamPolicy) check(dial string) error {
 	if strings.ContainsAny(dial, "{}") {
 		return policyErr("upstream %q: placeholders are not allowed in upstream addresses", dial)
 	}
-	if strings.HasPrefix(dial, "unix/") || strings.HasPrefix(dial, "unix+h2c/") {
-		return policyErr("upstream %q: Unix sockets are not allowed", dial)
+	if strings.Contains(dial, "/") {
+		return policyErr("upstream %q: network types such as unix/ or tcp/ are not allowed", dial)
 	}
-	host, port := dial, ""
-	if h, p, err := net.SplitHostPort(dial); err == nil {
-		host, port = h, p
+	host, port, err := net.SplitHostPort(dial)
+	if n, perr := strconv.Atoi(port); err != nil || perr != nil || n < 1 || n > 65535 || strconv.Itoa(n) != port {
+		return policyErr("upstream %q must be host:port", dial)
 	}
-	host = strings.TrimSuffix(strings.Trim(strings.ToLower(host), "[]"), ".")
-	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") ||
-		host == "metadata" || strings.HasSuffix(host, ".internal") {
-		return policyErr("upstream %q is internal to the gateway", dial)
-	}
-	if ip := net.ParseIP(host); ip != nil {
-		if ip.IsLoopback() && up.allowLoopback && port != "" && !up.reservedPorts[port] {
+	host = strings.ToLower(host)
+	if ip, err := netip.ParseAddr(host); err == nil {
+		if ip.Zone() != "" {
+			return policyErr("upstream %q is internal to the gateway", dial)
+		}
+		if up.allowLoopback && ip.Unmap().IsLoopback() && !up.reservedPorts[port] {
 			return nil
 		}
-		if internalIP(ip) {
+		if dialguard.Internal(ip) {
 			return policyErr("upstream %q is internal to the gateway", dial)
 		}
 		return nil
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	addrs, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-	if err != nil {
-		return nil
+	name := strings.TrimSuffix(host, ".")
+	labels := strings.Split(name, ".")
+	if len(name) > 253 || len(labels) < 2 {
+		return policyErr("upstream %q must be a fully qualified host name or an IP address", dial)
 	}
-	for _, a := range addrs {
-		if internalIP(a.IP) {
-			return policyErr("upstream %q resolves to an internal address", dial)
+	for _, l := range labels {
+		if !dnsLabel.MatchString(l) {
+			return policyErr("upstream %q has an invalid host name", dial)
 		}
+	}
+	// A numeric last label would be read as an IPv4 address in some form.
+	if strings.Trim(labels[len(labels)-1], "0123456789") == "" {
+		return policyErr("upstream %q has an invalid host name", dial)
+	}
+	last := labels[len(labels)-1]
+	if last == "localhost" || last == "internal" || last == "local" {
+		return policyErr("upstream %q is internal to the gateway", dial)
 	}
 	return nil
 }
 
+// internalIP reports whether the dial guard refuses ip.
 func internalIP(ip net.IP) bool {
-	return ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
-		ip.IsPrivate() || ip.IsUnspecified() || ip.IsMulticast()
+	a, ok := netip.AddrFromSlice(ip)
+	return !ok || dialguard.Internal(a)
 }
 
 // checkFragment applies the fragment policy. Results are cached by content,
@@ -523,4 +617,20 @@ type upstreamPolicy struct {
 	// because their upstreams run on 127.0.0.1.
 	allowLoopback bool
 	reservedPorts map[string]bool
+}
+
+var errMalformed = errors.New("malformed or not allowed value")
+
+func checkStringList(v any, ok func(string) bool) error {
+	list, isList := v.([]any)
+	if !isList || len(list) == 0 {
+		return errMalformed
+	}
+	for _, x := range list {
+		s, isStr := x.(string)
+		if !isStr || !ok(s) {
+			return errMalformed
+		}
+	}
+	return nil
 }

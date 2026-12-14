@@ -9,7 +9,7 @@
 | Affects | release |
 | Attacker | tenant with deploy rights |
 | CWE | CWE-400 Uncontrolled Resource Consumption |
-| Status | Open |
+| Status | Fixed on release (fragment policy no longer resolves DNS; addresses are checked when Caddy connects) |
 
 ## Summary
 This is a new way to do what SRV-10 described. `upstreamPolicy.check` resolves each upstream hostname with a 3-second timeout, one after another, and accepts the upstream when the lookup fails. A tenant can store a fragment with many hostnames under a name server that never answers. Every instance that hasn't checked the fragment before spends 3 s per hostname: new instances in cold start, which `entrypoint.sh` aborts after 30 s, and running instances in `syncOnce`, which holds `s.mu` and so blocks `/deploy` there.

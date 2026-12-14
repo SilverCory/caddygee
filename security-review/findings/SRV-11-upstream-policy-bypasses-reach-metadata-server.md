@@ -9,7 +9,7 @@
 | Affects | release |
 | Attacker | tenant with deploy rights |
 | CWE | CWE-918 Server-Side Request Forgery |
-| Status | Open |
+| Status | Fixed on release (static allowlist of reverse_proxy, transport and upstream forms with no DNS; Caddy, service_callout and JWKS clients refuse internal addresses at connect time) |
 
 ## Summary
 The SRV-01 fix limits where `reverse_proxy` may connect by checking `upstreams[].dial` and the `service_callout`/`jwks_uri` URLs against a denylist. Several other inputs choose the address Caddy actually connects to, and the denylist itself fails open. A tenant can send requests to the metadata server (`169.254.169.254`) with `Metadata-Flavor: Google` and no `X-Forwarded-For`, and read the gateway service account's access token. The same paths reach the deploy server on `127.0.0.1:9090` and private addresses in the VPC.

@@ -178,7 +178,7 @@ type sys2TenantAttack struct {
 
 var sys2TenantAttacks = []sys2TenantAttack{
 	{
-		name: "upstream name resolved by the tenant's own DNS server reaches the admin API", open: "SRV-11",
+		name: "upstream name resolved by the tenant's own DNS server reaches the admin API",
 		fragment: func(e *sys2Env) string {
 			return fmt.Sprintf("\troute /evil/dns/* {\n\t\turi strip_prefix /evil/dns\n\t\treverse_proxy gateway-admin.attacker.invalid:%s {\n\t\t\theader_up Host localhost:%s\n\t\t\ttransport http {\n\t\t\t\tresolvers %s\n\t\t\t}\n\t\t}\n\t}\n", e.gw.adminPort, e.gw.adminPort, e.dns)
 		},

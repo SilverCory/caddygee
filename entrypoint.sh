@@ -27,4 +27,4 @@ if [ ! -f "$CADDYFILE_PATH" ]; then
 fi
 
 echo "Starting Caddy..."
-exec caddy run --config "$CADDYFILE_PATH" --adapter caddyfile
+exec caddy run --config "$CADDYFILE_PATH" --adapter caddygee

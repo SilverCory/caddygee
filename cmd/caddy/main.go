@@ -11,6 +11,9 @@ import (
 
 	// Register the caddygee apigeecompat middleware modules.
 	_ "caddygee/modules/apigeecompat"
+
+	// Guard tenant upstreams and register the caddygee config adapter.
+	_ "caddygee/modules/upstreamguard"
 )
 
 func main() {

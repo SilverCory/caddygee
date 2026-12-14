@@ -16,6 +16,8 @@ import (
 	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
 	"go.uber.org/zap"
 	"golang.org/x/oauth2"
+
+	"caddygee/internal/dialguard"
 )
 
 func init() {
@@ -79,8 +81,13 @@ func (s *ServiceCallout) Provision(ctx caddy.Context) error {
 		s.TimeoutSeconds = 10
 	}
 	// C1: Build the shared HTTP client once at provision time.
+	guard, err := dialguard.FromEnv()
+	if err != nil {
+		return fmt.Errorf("service_callout: %w", err)
+	}
 	s.client = &http.Client{
-		Timeout: time.Duration(s.TimeoutSeconds) * time.Second,
+		Timeout:   time.Duration(s.TimeoutSeconds) * time.Second,
+		Transport: guard.HTTPTransport(),
 	}
 	if s.Audience != "" {
 		// CADDYGEE_BYPASS_IDTOKEN=1: use a static token source for integration

@@ -50,6 +50,26 @@ Caddy's `path` matcher decodes and cleans the request path, while `uri strip_pre
 
 Other percent-encoding, such as `%20` for a space, works as before. A trailing slash is allowed.
 
+### Outbound connections from tenant routes
+
+The gateway's Caddy binary runs with the `caddygee` config adapter (`caddy run --adapter caddygee`). It adapts the Caddyfile as usual, then gives every `reverse_proxy` a guarded transport. The only exception is the gateway's own top-level `/deploy` route to the deploy server. `service_callout` and `verify_jwt` JWKS fetches use the same guard.
+
+The guard checks each address when Caddy connects, after DNS. A hostname that resolved to an external address at deploy time, or didn't resolve at all, still can't reach an internal one later. The guard refuses these:
+
+| Refused | Ranges |
+|---|---|
+| Loopback and "this network" | `127.0.0.0/8`, `0.0.0.0/8`, `::1`, `::` |
+| Link-local, including the metadata server | `169.254.0.0/16`, `fe80::/10` |
+| Private and unique local | `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7` |
+| Carrier-grade NAT, benchmarking, IETF and reserved | `100.64.0.0/10`, `198.18.0.0/15`, `192.0.0.0/24`, `240.0.0.0/4` |
+| Multicast | `224.0.0.0/4`, `ff00::/8` |
+| IPv6 forms that embed an IPv4 address | IPv4-mapped (checked as IPv4), `::/96`, NAT64 `64:ff9b::/96` and `64:ff9b:1::/48`, 6to4 `2002::/16`, Teredo `2001::/32` |
+| Anything other than TCP | Unix sockets, UDP |
+
+The guarded transport ignores `HTTP_PROXY` and `HTTPS_PROXY`, since a proxy would connect to the upstream where the guard can't see it. It refuses to load with resolvers, forward proxies, `local_address`, `proxy_protocol`, `read_timeout`, `write_timeout`, HTTP/3 or a placeholder in the TLS server name. Running Caddy with the plain `caddyfile` adapter leaves tenant upstreams unguarded, so the image's entrypoint and the deploy server always use `caddygee`.
+
+`CADDYGEE_TEST_ALLOW_LOOPBACK_UPSTREAMS=1` lets tenant routes reach loopback ports other than `DEPLOY_PORT` and the `CADDY_ADMIN` port. It exists for the integration tests, whose upstreams run on 127.0.0.1. On Cloud Run (when `K_SERVICE` is set) the deploy server refuses to start with it, and Caddy refuses any config with a tenant upstream, callout or JWKS URL.
+
 ### Front end requirements
 
 Caddy accepts a request that carries both `Content-Length` and `Transfer-Encoding: chunked`, frames it by the chunked encoding and keeps the connection open (RFC 9112 section 6.3 says it should close it). Behind Google's front end this is harmless. Don't expose caddygee directly, or behind another proxy, unless that proxy rejects or normalises such requests; otherwise a client can smuggle a second request past it.

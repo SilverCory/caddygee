@@ -227,7 +227,7 @@ func srvColdStart(t *testing.T, gcs *fakeGCS) (caddyPort, deployPort string) {
 		t.Fatal(err)
 	}
 	time.Sleep(500 * time.Millisecond)
-	caddy := exec.Command(caddyBin, "run", "--config", caddyfile, "--adapter", "caddyfile")
+	caddy := exec.Command(caddyBin, "run", "--config", caddyfile, "--adapter", "caddygee")
 	caddy.Env, caddy.Dir = env, workDir
 	if err := caddy.Start(); err != nil {
 		t.Fatal(err)

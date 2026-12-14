@@ -14,6 +14,7 @@ require (
 	github.com/silvercory/slog-schema v0.0.3
 	github.com/spf13/cobra v1.10.2
 	go.uber.org/zap v1.28.0
+	golang.org/x/net v0.65.0
 	golang.org/x/oauth2 v0.37.0
 	google.golang.org/api v0.302.0
 	google.golang.org/grpc v1.84.0
@@ -185,7 +186,6 @@ require (
 	golang.org/x/crypto v0.61.0 // indirect
 	golang.org/x/crypto/x509roots/fallback v0.0.0-20261030153154-30a33513ff6d // indirect
 	golang.org/x/exp v0.0.0-20260908205506-85c1c2202aba // indirect
-	golang.org/x/net v0.65.0 // indirect
 	golang.org/x/sync v0.25.0 // indirect
 	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/term v0.49.0 // indirect
