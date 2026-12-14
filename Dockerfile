@@ -39,7 +39,7 @@ RUN CGO_ENABLED=0 GOOS=linux go build \
 
 
 # ── Stage 2: minimal runtime image ────────────────────────────────────────────
-FROM alpine:3.21
+FROM alpine:3.25
 
 RUN apk add --no-cache ca-certificates tzdata
 
