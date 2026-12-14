@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"net/http"
+	"os"
 	"sync"
 
 	"github.com/caddyserver/caddy/v2"
@@ -13,6 +14,8 @@ import (
 	"go.uber.org/zap"
 	"golang.org/x/oauth2"
 	"google.golang.org/api/idtoken"
+
+	"caddygee/internal/idtokenbind"
 )
 
 func init() {
@@ -20,15 +23,16 @@ func init() {
 	httpcaddyfile.RegisterHandlerDirective("google_auth", parseGoogleAuthCaddyfile)
 }
 
-// GoogleAuth is the google_auth Caddy module.
-// It fetches a Google OIDC ID Token for the configured audience and injects it
-// as "Authorization: Bearer <token>" on the outbound request, replicating the
-// behaviour of Apigee's <Authentication><GoogleIDToken> target config.
+// GoogleAuth is the google_auth Caddy module, Apigee's
+// <Authentication><GoogleIDToken> target config. It records the audience on
+// the request; the guarded reverse_proxy transport (upstreamguard) adds
+// "Authorization: Bearer <token>" when it sends the request, and only to the
+// audience's own host over verified HTTPS. The token never appears on the
+// request handlers see, so placeholders, later routes and copied headers
+// can't read it.
 //
-// Token acquisition uses Application Default Credentials (ADC): the standard
-// Google auth chain (GOOGLE_APPLICATION_CREDENTIALS env var, gcloud login,
-// GCE/GKE metadata server). Tokens are cached and auto-refreshed by the
-// underlying TokenSource, which is created on the first request: on a metadata
+// Tokens come from Application Default Credentials, are cached and refreshed
+// by the token source, which is created on the first request: on a metadata
 // server, creating it fetches a token, and validating a config must not need one.
 type GoogleAuth struct {
 	// Audience is the target URL audience for the ID token (typically the
@@ -36,6 +40,7 @@ type GoogleAuth struct {
 	Audience string `json:"audience"`
 
 	tokenSource oauth2.TokenSource
+	binding     *idtokenbind.Binding
 	logger      *zap.Logger
 }
 
@@ -53,7 +58,15 @@ func (g *GoogleAuth) Provision(ctx caddy.Context) error {
 	if g.Audience == "" {
 		return fmt.Errorf("google_auth: audience is required")
 	}
+	if err := idtokenbind.CheckNotReserved(g.Audience, os.Getenv("CADDYGEE_AUDIENCE")); err != nil {
+		return fmt.Errorf("google_auth: %w", err)
+	}
 	g.tokenSource = &lazyTokenSource{audience: g.Audience, create: newIDTokenSource}
+	b, err := idtokenbind.New(g.Audience, g.tokenSource, false)
+	if err != nil {
+		return fmt.Errorf("google_auth: %w", err)
+	}
+	g.binding = b
 	return nil
 }
 
@@ -87,18 +100,18 @@ func (l *lazyTokenSource) Token() (*oauth2.Token, error) {
 	return ts.Token()
 }
 
-// ServeHTTP fetches a fresh (or cached) ID token and sets the Authorization header.
+// ServeHTTP checks a token can be had, so a credentials failure is reported
+// here, then binds the audience to the request for the transport.
 func (g *GoogleAuth) ServeHTTP(w http.ResponseWriter, r *http.Request, next caddyhttp.Handler) error {
 	tok, err := g.tokenSource.Token()
 	if err != nil {
 		return fmt.Errorf("google_auth: fetching ID token for %q: %w", g.Audience, err)
 	}
-	r.Header.Set("Authorization", "Bearer "+tok.AccessToken)
-	debugLog(r, g.logger, "google_auth: injected ID token",
+	debugLog(r, g.logger, "google_auth: bound ID token to audience host",
 		zap.String("audience", g.Audience),
 		zap.Time("token_expiry", tok.Expiry),
 	)
-	return next.ServeHTTP(w, r)
+	return next.ServeHTTP(w, r.WithContext(idtokenbind.WithBinding(r.Context(), g.binding)))
 }
 
 func parseGoogleAuthCaddyfile(h httpcaddyfile.Helper) (caddyhttp.MiddlewareHandler, error) {

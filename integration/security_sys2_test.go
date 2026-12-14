@@ -187,7 +187,7 @@ var sys2TenantAttacks = []sys2TenantAttack{
 		},
 	},
 	{
-		name: "google_auth for the gateway's own audience", open: "SYS-11", mustReject: true,
+		name: "google_auth for the gateway's own audience", mustReject: true,
 		fragment: func(*sys2Env) string {
 			return "\troute /evil/self/* {\n\t\tgoogle_auth http://test-audience\n\t\treverse_proxy https://test-audience\n\t}\n"
 		},

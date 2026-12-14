@@ -119,12 +119,13 @@ Every tenant's fragment is merged into the gateway's single site block, so the s
 | The `http` transport may set only `tls`, `tls_server_name` (no placeholders), `tls_timeout`, `dial_timeout`, `dial_fallback_delay`, `response_header_timeout`, `expect_continue_timeout`, `keepalive*`, `compression`, `max_conns_per_host`, `versions 1.1 2`, `max_response_header`, `read_buffer` and `write_buffer` | `resolvers`, `network_proxy`, `forward_proxy_url`, `local_address` and `proxy_protocol` choose another address. `tls_insecure_skip_verify` and client certificates weaken TLS or read files |
 | `js_callout` can't set `lib_dir` | It reads files from the gateway |
 | `verify_google_idtoken` can't set `forward_token` | The caller's token has the gateway's audience, so the upstream could replay it against `/deploy` or other proxies |
+| A route using `google_auth` proxies only to its audience's host, over `https`, with any `tls_server_name` naming that host. `google_auth` and `service_callout` audiences are http(s) URLs and can't be the gateway's own `CADDYGEE_AUDIENCE`, in any spelling | The gateway's ID token authenticates as the gateway. The transport adds it only for the audience's host over verified TLS, so these routes would fail at runtime; a token for the gateway's audience would reach every tenant's routes |
 
 Stored fragments are checked again on every instance at cold start and on each sync. One that fails is left out of the running config, and the server logs a warning naming it.
 
 ### Path ownership
 
-A project owns the path prefixes its routes match, and the ID token audiences its `google_auth` and `service_callout` policies use. No other project can route those prefixes or anything nested in them. Paths are compared without case, as Caddy matches them.
+A project owns the path prefixes its routes match, and the ID token audiences its `google_auth` and `service_callout` policies use. No other project can route those prefixes or anything nested in them. Paths are compared without case, as Caddy matches them. Audiences are compared by host alone, ignoring scheme, port, case and a trailing dot, so `https://svc.example.com:443` is the same claim as `https://svc.example.com`.
 
 A top-level route's path must be a fixed prefix that Caddy matches literally, so the claim and Caddy's routing can't disagree:
 

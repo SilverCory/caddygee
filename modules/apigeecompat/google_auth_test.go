@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"caddygee/internal/idtokenbind"
 	"caddygee/modules/apigeecompat"
 
 	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
@@ -27,11 +28,24 @@ func countingFactory(calls *atomic.Int32, failing *atomic.Bool) func(context.Con
 	}
 }
 
+// serveGoogleAuth runs g and returns the Authorization header the transport
+// would send to the audience's host. Handlers after g must not see a token.
 func serveGoogleAuth(t *testing.T, g *apigeecompat.GoogleAuth) (string, error) {
 	t.Helper()
 	var got string
 	next := caddyhttp.HandlerFunc(func(w http.ResponseWriter, r *http.Request) error {
-		got = r.Header.Get("Authorization")
+		if h := r.Header.Get("Authorization"); h != "" {
+			t.Errorf("handlers after google_auth see Authorization %q", h)
+		}
+		b, ok := idtokenbind.FromContext(r.Context())
+		if !ok {
+			t.Fatal("google_auth bound no audience to the request")
+		}
+		out := httptest.NewRequest(http.MethodGet, "https://backend.example/", nil)
+		if err := b.Attach(out, idtokenbind.Conn{TLSVerified: true}); err != nil {
+			return err
+		}
+		got = out.Header.Get("Authorization")
 		return nil
 	})
 	err := g.ServeHTTP(httptest.NewRecorder(), httptest.NewRequest(http.MethodGet, "/", nil), next)

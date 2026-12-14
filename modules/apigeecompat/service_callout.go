@@ -18,6 +18,7 @@ import (
 	"golang.org/x/oauth2"
 
 	"caddygee/internal/dialguard"
+	"caddygee/internal/idtokenbind"
 )
 
 func init() {
@@ -73,6 +74,9 @@ func (s *ServiceCallout) Provision(ctx caddy.Context) error {
 		if err := checkAudienceBinding(s.TargetURL, s.Audience); err != nil {
 			return fmt.Errorf("service_callout: %w", err)
 		}
+		if err := idtokenbind.CheckNotReserved(s.Audience, os.Getenv("CADDYGEE_AUDIENCE")); err != nil {
+			return fmt.Errorf("service_callout: %w", err)
+		}
 	}
 	if s.Method == "" {
 		s.Method = http.MethodGet
@@ -93,7 +97,8 @@ func (s *ServiceCallout) Provision(ctx caddy.Context) error {
 		// CADDYGEE_BYPASS_IDTOKEN=1: use a static token source for integration
 		// testing without real ADC. The token value is taken from
 		// CADDYGEE_STATIC_OUTBOUND_TOKEN (or "bypass-token" as fallback).
-		if os.Getenv("CADDYGEE_BYPASS_IDTOKEN") == "1" {
+		bypass := os.Getenv("CADDYGEE_BYPASS_IDTOKEN") == "1"
+		if bypass {
 			tok := os.Getenv("CADDYGEE_STATIC_OUTBOUND_TOKEN")
 			if tok == "" {
 				tok = "bypass-token"
@@ -102,6 +107,13 @@ func (s *ServiceCallout) Provision(ctx caddy.Context) error {
 		} else {
 			s.tokenSource = &lazyTokenSource{audience: s.Audience, create: newIDTokenSource}
 		}
+		// The token is added by the transport, only for the audience's host, so
+		// a redirect elsewhere or a downgrade to http never carries it.
+		b, err := idtokenbind.New(s.Audience, tokenSourceFunc(func() (*oauth2.Token, error) { return s.tokenSource.Token() }), bypass)
+		if err != nil {
+			return fmt.Errorf("service_callout: %w", err)
+		}
+		s.client.Transport = &idtokenbind.Transport{Base: guard.HTTPTransport(), Binding: b}
 	}
 	return nil
 }
@@ -140,14 +152,6 @@ func (s *ServiceCallout) ServeHTTP(w http.ResponseWriter, r *http.Request, next 
 	req, err := http.NewRequestWithContext(ctx, s.Method, targetURL, bodyReader)
 	if err != nil {
 		return fmt.Errorf("service_callout: building request: %w", err)
-	}
-
-	if s.tokenSource != nil {
-		tok, err := s.tokenSource.Token()
-		if err != nil {
-			return fmt.Errorf("service_callout: fetching OIDC token: %w", err)
-		}
-		req.Header.Set("Authorization", "Bearer "+tok.AccessToken)
 	}
 
 	// C1: Use the shared client provisioned once in Provision.
@@ -251,3 +255,7 @@ var (
 
 // UnmarshalCaddyfile satisfies the interface (parsing is handled by the directive helper).
 func (s *ServiceCallout) UnmarshalCaddyfile(d *caddyfile.Dispenser) error { return nil }
+
+type tokenSourceFunc func() (*oauth2.Token, error)
+
+func (f tokenSourceFunc) Token() (*oauth2.Token, error) { return f() }

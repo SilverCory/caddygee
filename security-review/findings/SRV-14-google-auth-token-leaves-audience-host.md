@@ -9,7 +9,7 @@
 | Affects | release |
 | Attacker | tenant with deploy rights |
 | CWE | CWE-522 Insufficiently Protected Credentials |
-| Status | Open |
+| Status | Fixed on release (google_auth only binds its audience; the guarded transport adds the token for the audience host over verified https; audiences normalised by host and the gateway's own reserved) |
 
 ## Summary
 This bypasses the POL-02 fix where it is enforced at deploy time. `checkAudiences` requires every `reverse_proxy` in the same top-level route as `google_auth` to target the audience's host over TLS. `google_auth` puts the token in the request's `Authorization` header, which any later handler can copy out. A tenant gets a Google-signed ID token for the gateway's service account, for any audience no other project has claimed.
