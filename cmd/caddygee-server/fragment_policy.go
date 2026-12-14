@@ -19,6 +19,7 @@ import (
 	"github.com/caddyserver/caddy/v2/caddyconfig/caddyfile"
 
 	"caddygee/internal/dialguard"
+	"caddygee/internal/idtokenbind"
 	"caddygee/modules/apigeecompat"
 )
 
@@ -192,10 +193,11 @@ type fragmentClaims struct {
 	audiences []string
 }
 
-// checkAudiences finds the ID token audiences a route uses and checks each
-// token can only reach the service it names. google_auth puts the token on
-// the request the route proxies, so every upstream in a route that uses it
-// must be one of its audiences' hosts.
+// checkAudiences finds the ID token audiences a route uses, normalised by
+// AudienceOrigin. The guarded transport sends a google_auth token only to its
+// audience's host over verified https, whatever route proxies the request;
+// this check rejects routes that would have that request refused, with a
+// clearer error at deploy time.
 func checkAudiences(i int, route map[string]any, up upstreamPolicy) ([]string, error) {
 	var audiences, authHosts, upstreamHosts []string
 	var plainUpstream bool
@@ -218,13 +220,21 @@ func checkAudiences(i int, route map[string]any, up upstreamPolicy) ([]string, e
 			audiences = append(audiences, origin)
 			if h["handler"] == "google_auth" {
 				authHosts = append(authHosts, hostOf(origin))
-			} else if target, _ := h["target_url"].(string); !strings.EqualFold(hostOf(target), hostOf(origin)) {
+			} else if target, _ := h["target_url"].(string); hostOf(target) == "" || hostOf(target) != hostOf(origin) {
 				walkErr = policyErr("route %d: service_callout audience %s names a different host from its target", i, origin)
 			}
 		case "reverse_proxy":
 			t, _ := h["transport"].(map[string]any)
 			if t == nil || t["tls"] == nil {
 				plainUpstream = true
+			}
+			// The certificate is checked against server_name, so it must name
+			// the audience's host too.
+			if tls, _ := t["tls"].(map[string]any); tls != nil {
+				if sn, _ := tls["server_name"].(string); sn != "" {
+					h, _ := idtokenbind.NormalizeHost(sn)
+					upstreamHosts = append(upstreamHosts, h)
+				}
 			}
 			ups, _ := h["upstreams"].([]any)
 			for _, u := range ups {
@@ -233,7 +243,8 @@ func checkAudiences(i int, route map[string]any, up upstreamPolicy) ([]string, e
 				if hh, _, err := net.SplitHostPort(dial); err == nil {
 					host = hh
 				}
-				upstreamHosts = append(upstreamHosts, strings.ToLower(host))
+				h, _ := idtokenbind.NormalizeHost(host)
+				upstreamHosts = append(upstreamHosts, h)
 			}
 		}
 	})
@@ -259,7 +270,8 @@ func hostOf(rawURL string) string {
 	if err != nil {
 		return ""
 	}
-	return strings.ToLower(u.Hostname())
+	h, _ := idtokenbind.NormalizeHost(u.Hostname())
+	return h
 }
 
 func walkHandlerMaps(v any, fn func(map[string]any)) {
@@ -610,7 +622,16 @@ func (s *deployServer) evaluateFragment(fragment string) (fragmentClaims, error)
 	if err != nil {
 		return fragmentClaims{}, policyErr("fragment is not a valid Caddyfile")
 	}
-	return checkFragmentConfig(frag, base, s.upstreams)
+	claims, err := checkFragmentConfig(frag, base, s.upstreams)
+	if err != nil {
+		return fragmentClaims{}, err
+	}
+	for _, a := range claims.audiences {
+		if idtokenbind.CheckNotReserved(a, s.audience) != nil {
+			return fragmentClaims{}, policyErr("ID token audience %s is the gateway's own and can't be used by a proxy", a)
+		}
+	}
+	return claims, nil
 }
 
 // upstreamPolicy decides which upstream addresses a fragment may use.

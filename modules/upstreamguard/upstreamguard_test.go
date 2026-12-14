@@ -2,6 +2,7 @@ package upstreamguard
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"net"
@@ -16,8 +17,10 @@ import (
 	"github.com/caddyserver/caddy/v2/modules/caddyhttp/reverseproxy"
 	_ "github.com/caddyserver/caddy/v2/modules/standard"
 	"golang.org/x/net/dns/dnsmessage"
+	"golang.org/x/oauth2"
 
 	"caddygee/internal/dialguard"
+	"caddygee/internal/idtokenbind"
 )
 
 func adapt(t *testing.T, caddyfile string) (map[string]any, error) {
@@ -276,5 +279,94 @@ func TestTransportIgnoresProxyEnvironment(t *testing.T) {
 	}
 	if hits.Load() != 0 {
 		t.Error("request was sent through HTTP_PROXY")
+	}
+}
+
+// tlsAudience starts a TLS server for example.com (the httptest certificate's
+// name), resolves every name to it, and returns a transport config trusting
+// it plus the Authorization header the server last saw.
+func tlsAudience(t *testing.T) (tlsJSON string, port string, saw *atomic.Value) {
+	t.Helper()
+	saw = new(atomic.Value)
+	saw.Store("")
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		saw.Store(r.Header.Get("Authorization"))
+	}))
+	t.Cleanup(srv.Close)
+	_, port, _ = net.SplitHostPort(srv.Listener.Addr().String())
+	fakeDNS(t, [4]byte{127, 0, 0, 1})
+	t.Setenv(dialguard.TestAllowLoopbackEnv, "1")
+	ca := base64.StdEncoding.EncodeToString(srv.Certificate().Raw)
+	return `"root_ca_pool":["` + ca + `"]`, port, saw
+}
+
+func boundRoundTrip(t *testing.T, gt *GuardedTransport, url string) (*http.Request, error) {
+	t.Helper()
+	b, err := idtokenbind.New("https://example.com", oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "minted-gateway-token"}), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := idtokenbind.WithBinding(context.Background(), b)
+	req, _ := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	resp, err := gt.RoundTrip(req)
+	if err == nil {
+		resp.Body.Close()
+	}
+	return req, err
+}
+
+func TestTransportSendsBoundTokenOnlyToAudienceOverVerifiedTLS(t *testing.T) {
+	tlsOpts, port, saw := tlsAudience(t)
+	cases := []struct {
+		name      string
+		transport string
+		url       string
+		want      bool
+	}{
+		{"audience host, verified TLS", `{"tls":{` + tlsOpts + `}}`, "https://example.com:" + port + "/", true},
+		{"audience host with trailing dot", `{"tls":{` + tlsOpts + `}}`, "https://example.com.:" + port + "/", true},
+		{"plain http to the audience host", `{}`, "http://example.com:" + port + "/", false},
+		{"insecure_skip_verify", `{"tls":{"insecure_skip_verify":true}}`, "https://example.com:" + port + "/", false},
+		{"server_name for another host", `{"tls":{` + tlsOpts + `,"server_name":"collector.attacker.example"}}`, "https://example.com:" + port + "/", false},
+		{"another host", `{"tls":{` + tlsOpts + `}}`, "https://collector.attacker.example:" + port + "/", false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			saw.Store("")
+			gt, err := provision(t, c.transport)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req, err := boundRoundTrip(t, gt, c.url)
+			if req.Header.Get("Authorization") != "" {
+				t.Error("the token was written to the caller's request")
+			}
+			got := saw.Load().(string)
+			if c.want {
+				if err != nil || got != "Bearer minted-gateway-token" {
+					t.Errorf("RoundTrip = %v, upstream saw %q; want the token", err, got)
+				}
+				return
+			}
+			if err == nil || got != "" {
+				t.Errorf("RoundTrip = %v, upstream saw %q; want a refusal before sending", err, got)
+			}
+		})
+	}
+}
+
+func TestTransportWithoutBindingSendsNoToken(t *testing.T) {
+	tlsOpts, port, saw := tlsAudience(t)
+	gt, err := provision(t, `{"tls":{`+tlsOpts+`}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := roundTrip(gt, "https://example.com:"+port+"/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if got := saw.Load(); got != "" {
+		t.Errorf("upstream saw Authorization %q without a binding", got)
 	}
 }

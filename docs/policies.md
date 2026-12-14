@@ -93,7 +93,7 @@ On a deployed gateway, every route belongs to the project that deployed it. cadd
 - [x] `when` — runtime condition evaluation wrapping an inner handler
 - [x] `assign_message` — header and body manipulation (AssignMessage)
 - [x] `raise_fault` — short-circuit with a fixed error response (RaiseFault)
-- [x] `google_auth` — fetch Google OIDC ID Token and inject as Bearer (target authentication)
+- [x] `google_auth` — send a Google OIDC ID token as Bearer to the audience's host (target authentication)
 - [x] `verify_jwt` — verify RS256/RS512 JWT from Authorization header (VerifyJWT)
 - [x] `verify_google_idtoken` — verify Google OIDC ID token and caller allowlist (VerifyGoogleIDToken, caddygee extension)
 - [x] `js_callout` — execute inline JS against flow variables (Javascript)
@@ -258,22 +258,46 @@ raise_fault {
 **File:** `modules/apigeecompat/google_auth.go`
 **Apigee equivalent:** `<Authentication><GoogleIDToken>` on a TargetEndpoint
 
-Fetches a Google OIDC ID Token for the configured audience using Application Default
-Credentials and injects it as `Authorization: Bearer <token>` on the outbound
-request. Required before `reverse_proxy` when targeting private Cloud Run services.
+Has the gateway send a Google OIDC ID token for the configured audience, minted with
+Application Default Credentials, as `Authorization: Bearer <token>` to the upstream.
+Required before `reverse_proxy` when targeting private Cloud Run services.
 
 ```caddyfile
 google_auth https://my-service-abc123-nw.a.run.app
+reverse_proxy https://my-service-abc123-nw.a.run.app
 ```
+
+`google_auth` doesn't put the token on the request. It records the audience, and the
+gateway's `reverse_proxy` transport adds the header when it sends the request. Handlers
+never see the token, so `{http.request.header.Authorization}` in `respond`, `header`,
+`header_up` or a later route reads only what the client sent.
+
+The transport adds the token only when all of these hold. Otherwise it refuses the
+request (`502`) and sends nothing:
+
+| Condition | Why |
+|---|---|
+| The upstream's host is the audience's host | A token for one service must not reach another, including through a later route or a redirect |
+| The upstream uses `https` with certificate verification, and any `tls_server_name` is the audience's host | Without verified TLS, anything on the path can read the token |
+| The audience isn't the gateway's own (`CADDYGEE_AUDIENCE`) | A token for the gateway would reach every tenant's routes |
+
+Audiences are compared by host alone: scheme, port, case and a trailing dot are
+ignored, so `https://svc.example.com`, `http://SVC.example.com.` and
+`https://svc.example.com:443` are one audience. Each audience belongs to the first
+project to use it, or to the project `CADDYGEE_PATH_OWNERS` assigns it to, so one
+project can't call another's service with the gateway's identity. The gateway's own
+audience is reserved and refused at deploy, in any spelling.
 
 The token is cached and refreshed automatically before expiry. The token source is
 created on the first request, not at provisioning: on a metadata server, creating it
 fetches a token, and validating a config (`caddy validate`, the `/deploy` gates, a
 Cloud Build step) must not need one. Serving requests needs a service account; with
-user credentials the first request fails. `service_callout` with an `Audience` works
+user credentials the first request fails. `service_callout` with an `audience` works
 the same way.
 
-An ID token for an audience is only sent to that audience's host, over HTTPS: on a deployed gateway, every `reverse_proxy` in a route that uses `google_auth` must be the host of one of the route's audiences. An audience also belongs to the first project to use it, or to the project `CADDYGEE_PATH_OWNERS` assigns it to, so one project can't call another's service with the gateway's identity.
+The transport that adds the token is the one the `caddygee` config adapter gives
+every `reverse_proxy` (see [Outbound connections from tenant routes](infrastructure.md#outbound-connections-from-tenant-routes)).
+With the plain `caddyfile` adapter, `google_auth` sends no token.
 
 ---
 
@@ -479,7 +503,7 @@ service_callout {
 | `request_body_var <string>` | Flow variable whose value becomes the request body |
 | `response_var <string>` | Flow variable prefix for storing the response |
 | `timeout_seconds <int>` | Request timeout (default: 10) |
-| `audience <url>` | Attach the gateway's ID token for this audience. Must name the host of `target_url`, which must use `https` |
+| `audience <url>` | Attach the gateway's ID token for this audience. Must name the host of `target_url`, which must use `https`. The token is added per request, only to that host over verified TLS, so a redirect to another host fails the callout. Can't be the gateway's own audience |
 
 > **Note:** Outbound request headers set via `<Add><Headers>` in Apigee's
 > `ServiceCallout` XML are not supported. The transpiler emits a `# WARNING` comment

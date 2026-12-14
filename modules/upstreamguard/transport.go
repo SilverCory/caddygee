@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"net"
+	"net/http"
 	"slices"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/caddyserver/caddy/v2/modules/caddyhttp/reverseproxy"
 
 	"caddygee/internal/dialguard"
+	"caddygee/internal/idtokenbind"
 )
 
 // TransportName is the transport protocol the adapter gives tenant proxies.
@@ -95,7 +97,44 @@ func (t *GuardedTransport) Provision(ctx caddy.Context) error {
 	return nil
 }
 
+// RoundTrip sends req. When a policy bound an ID token to the request
+// (google_auth), the token is added to this transport's own copy of the
+// request, and only if the connection goes to the audience's host over TLS
+// with certificate verification. Any other request carrying a binding is
+// refused, so the token can't reach another host or leave in plain text.
+func (t *GuardedTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	b, ok := idtokenbind.FromContext(req.Context())
+	if !ok {
+		return t.HTTPTransport.RoundTrip(req)
+	}
+	t.SetScheme(req)
+	out := idtokenbind.CloneForSend(req)
+	conn := idtokenbind.Conn{TLSVerified: t.verifiesTLS()}
+	if di, ok := reverseproxy.GetDialInfo(req.Context()); ok {
+		conn.DialHost = di.Host
+		if di.Host == "" {
+			conn.DialHost = di.Address
+		}
+	}
+	if t.TLS != nil {
+		conn.ServerName = t.TLS.ServerName
+	}
+	if err := b.Attach(out, conn); err != nil {
+		if req.Body != nil {
+			req.Body.Close()
+		}
+		return nil, err
+	}
+	return t.HTTPTransport.RoundTrip(out)
+}
+
+func (t *GuardedTransport) verifiesTLS() bool {
+	c := t.Transport.TLSClientConfig
+	return t.TLS != nil && !t.TLS.InsecureSkipVerify && c != nil && !c.InsecureSkipVerify
+}
+
 var (
 	_ caddy.Provisioner  = (*GuardedTransport)(nil)
 	_ caddy.CleanerUpper = (*GuardedTransport)(nil)
+	_ http.RoundTripper  = (*GuardedTransport)(nil)
 )

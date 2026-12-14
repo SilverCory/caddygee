@@ -172,6 +172,8 @@ func TestServiceCallout_InvalidScheme(t *testing.T) {
 }
 
 func TestServiceCallout_AudienceInjectsToken(t *testing.T) {
+	// The test upstream is plain HTTP, which only the bypass token may use.
+	t.Setenv("CADDYGEE_BYPASS_IDTOKEN", "1")
 	var receivedAuth string
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		receivedAuth = r.Header.Get("Authorization")
@@ -181,6 +183,7 @@ func TestServiceCallout_AudienceInjectsToken(t *testing.T) {
 
 	sc := &apigeecompat.ServiceCallout{
 		TargetURL:   upstream.URL,
+		Audience:    upstream.URL,
 		ResponseVar: "result",
 	}
 	if err := sc.Provision(apigeecompat.ZeroContext()); err != nil {

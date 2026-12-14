@@ -2,7 +2,7 @@
 
 ## Context
 
-caddygee already handles outbound auth to Cloud Run backends via `google_auth` (injects a Google OIDC ID token before `reverse_proxy`). The missing pieces for a full mesh are:
+caddygee already handles outbound auth to Cloud Run backends via `google_auth`: the gateway's `reverse_proxy` transport adds a Google OIDC ID token when it sends to the audience's host over verified HTTPS (see [`google_auth`](policies.md#google_auth)). The missing pieces for a full mesh are:
 
 1. **Inbound**: no module to verify incoming Google OIDC tokens from other Cloud Run services — `verify_jwt` handles generic JWTs but has no Google-specific wiring.
 2. **Callout auth**: `service_callout` makes HTTP sub-requests but cannot attach an OIDC token, so service-to-service callouts are unauthenticated.
@@ -89,7 +89,7 @@ type ServiceCallout struct {
 
 **In `Provision`:** when `Audience != ""`, call `idtoken.NewTokenSource(context.Background(), s.Audience)` and store as `s.tokenSource`.
 
-**In `ServeHTTP`:** before `s.client.Do(req)`, if `s.tokenSource != nil`, call `tok, err := s.tokenSource.Token()` and set `req.Header.Set("Authorization", "Bearer "+tok.AccessToken)`.
+**Sending:** the callout client's transport is wrapped in `idtokenbind.Transport`, which adds the `Authorization` header to each request it sends, only to the audience's host over verified HTTPS. The flow state and the request `ServeHTTP` builds never hold the token, and a redirect to another host fails the callout.
 
 **In `parseServiceCalloutCaddyfile`:** add `case "audience":` subdirective.
 
@@ -174,7 +174,7 @@ route /api/* {
 }
 ```
 
-**Existing `google_auth` pattern for `reverse_proxy` targets is unchanged:**
+**Existing `google_auth` pattern for `reverse_proxy` targets.** The upstream must be the audience's host over `https`. Handlers and later routes never see the token, and a request carrying it to any other host, over plain HTTP or with `tls_insecure_skip_verify` is refused:
 ```caddyfile
 route /api/* {
     flow_state

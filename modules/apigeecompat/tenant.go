@@ -8,6 +8,8 @@ import (
 	"strings"
 
 	"github.com/caddyserver/caddy/v2/modules/caddyhttp"
+
+	"caddygee/internal/idtokenbind"
 )
 
 // TenantVar is the Caddy variable holding the project that owns the route
@@ -40,23 +42,24 @@ func reservedFlowVar(name string) bool {
 	return false
 }
 
-// AudienceOrigin returns the scheme, host and port an ID token audience names,
-// in lower case. An audience is bound to the service at that origin.
+// AudienceOrigin returns the key an ID token audience is owned and compared
+// by: https:// and its normalised host. Scheme, port, case and a trailing dot
+// are dropped, because the token is bound to the host alone.
 func AudienceOrigin(audience string) (string, error) {
-	u, err := url.Parse(strings.TrimSpace(audience))
-	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") {
-		return "", fmt.Errorf("audience %q must be an http(s) URL", audience)
+	h, err := idtokenbind.AudienceHost(audience)
+	if err != nil {
+		return "", err
 	}
-	return strings.ToLower(u.Scheme + "://" + u.Host), nil
+	return "https://" + h, nil
 }
 
 // checkAudienceBinding requires a request carrying the gateway's ID token for
-// audience to go to that audience's own host, over HTTPS. Otherwise the token
-// could be sent anywhere and replayed against the service it names.
+// audience to go to that audience's own host, over HTTPS. It gives an early
+// error at provision time; idtokenbind enforces the same when sending.
 // CADDYGEE_BYPASS_IDTOKEN, which only issues a fixed test token, also allows
 // plain HTTP.
 func checkAudienceBinding(target, audience string) error {
-	aud, err := AudienceOrigin(audience)
+	aud, err := idtokenbind.AudienceHost(audience)
 	if err != nil {
 		return err
 	}
@@ -67,13 +70,8 @@ func checkAudienceBinding(target, audience string) error {
 	if u.Scheme != "https" && os.Getenv("CADDYGEE_BYPASS_IDTOKEN") != "1" {
 		return fmt.Errorf("target %q must use https when an audience is set", target)
 	}
-	if !strings.EqualFold(u.Hostname(), mustHostname(aud)) {
+	if h, err := idtokenbind.NormalizeHost(u.Hostname()); err != nil || h != aud {
 		return fmt.Errorf("audience %q names a different host from target %q", audience, target)
 	}
 	return nil
-}
-
-func mustHostname(origin string) string {
-	u, _ := url.Parse(origin)
-	return u.Hostname()
 }
