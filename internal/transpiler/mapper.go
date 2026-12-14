@@ -553,33 +553,52 @@ func mapFlow(flow apigee.Flow, mc *mapCtx, base string) (*Route, error) {
 	return route, nil
 }
 
-// normaliseCondition cleans up raw Apigee condition strings for use as bare
-// Caddyfile arguments. It strips outer parentheses (Apigee XML often wraps the
-// whole expression) and collapses internal whitespace including newlines so the
-// condition fits neatly on a single line.
+// normaliseCondition puts a multi-line Apigee condition on one line and strips
+// one pair of parentheses that wraps all of it. Whitespace and parentheses
+// inside string literals are left alone, so the when handler sees each
+// literal exactly as the bundle wrote it. A condition with an unterminated
+// literal is returned unchanged for the parser to refuse.
 func normaliseCondition(s string) string {
-	// Collapse all whitespace runs (including newlines from multi-line XML) to a single space.
-	fields := strings.Fields(s)
-	s = strings.Join(fields, " ")
-	// Strip a single layer of wrapping parentheses when they enclose the whole expression.
-	if len(s) >= 2 && s[0] == '(' && s[len(s)-1] == ')' {
-		inner := s[1 : len(s)-1]
-		// Only strip if parens are balanced (i.e. they really wrap the whole thing).
-		depth := 0
-		for _, ch := range inner {
-			if ch == '(' {
-				depth++
-			} else if ch == ')' {
-				depth--
-				if depth < 0 {
-					// Unbalanced — the outer parens are not a simple wrapper.
-					return s
-				}
+	var b strings.Builder
+	// wrapEnd is the offset in b of the ")" closing a "(" at offset 0.
+	depth, wrapEnd, pendingSpace := 0, -1, false
+	for i := 0; i < len(s); {
+		c := s[i]
+		if condition.IsSpace(c) {
+			pendingSpace = true
+			i++
+			continue
+		}
+		if pendingSpace && b.Len() > 0 {
+			b.WriteByte(' ')
+		}
+		pendingSpace = false
+		if c == '"' || c == '\'' {
+			_, end, err := condition.ScanLiteral(s, i)
+			if err != nil {
+				return s
+			}
+			b.WriteString(s[i:end])
+			i = end
+			continue
+		}
+		switch c {
+		case '(':
+			depth++
+		case ')':
+			depth--
+			if depth == 0 && wrapEnd == -1 {
+				wrapEnd = b.Len()
 			}
 		}
-		return inner
+		b.WriteByte(c)
+		i++
 	}
-	return s
+	out := b.String()
+	if len(out) >= 2 && out[0] == '(' && wrapEnd == len(out)-1 {
+		return strings.Trim(out[1:wrapEnd], " ")
+	}
+	return out
 }
 
 // errUnsupportedType marks a policy whose type has no gateway module.

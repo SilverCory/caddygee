@@ -144,6 +144,17 @@ These fail the transpile: `environment.name` (a matcher can't read flow variable
 
 `condition.MatchesPathRegexp` exposes the glob translation for the runtime `when` evaluator.
 
+String literals are read by `condition.ScanLiteral`, which the `when` evaluator also uses, so a flow condition and the same condition on a step mean the same thing:
+
+| Rule | Why |
+|---|---|
+| A backslash escapes only the delimiting quote; every other backslash is kept | `~~ "/users/\d+"` must stay a digit class, and `\.` a literal dot. Removing backslashes would make a flow skip the paths its auth steps were written for |
+| Tokens are separated by space, tab, CR and LF only | Both parsers split a condition at the same places |
+| Whitespace inside a literal is kept; `normaliseCondition` collapses it and strips wrapping parentheses only outside literals | `"a  b"` must not reach `when` as `"a b"` |
+| A backslash before the closing quote leaves the literal unterminated, and the transpile fails | `"a\\"` can't be read two ways |
+
+`FuzzTRN2JavaRegexFlowAgreesWithWhen` (`modules/apigeecompat`) and `FuzzTRN2StepConditionReachesWhenUnchanged` (`internal/transpiler`) check both evaluators agree.
+
 ## Failing closed
 
 `Transpile` collects every problem in the bundle and reports them together. Nothing is emitted as a comment in place of a policy or condition.

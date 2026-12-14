@@ -113,7 +113,6 @@ func FuzzTRN2JavaRegexFlowAgreesWithWhen(f *testing.F) {
 	f.Add(`/x/\w+`, "/x/abc")
 	f.Add(`/p\/q`, "/p/q")
 	f.Fuzz(func(t *testing.T, re, path string) {
-		securitytest.Open(t, "TRN-16")
 		if len(re) > 40 || len(path) > 40 || strings.ContainsAny(re, "\"'\n\r\t ") ||
 			!strings.HasPrefix(path, "/") || strings.ContainsAny(path, "?#% \t\r\n\\") {
 			return

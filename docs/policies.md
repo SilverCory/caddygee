@@ -170,7 +170,7 @@ The condition is parsed once when the config loads. A condition the evaluator ca
 | `~/` | `MatchesPath`, `LikePath` | Path glob: `*` matches within one segment, a `**` segment matches zero or more segments. `**` inside a segment fails to parse |
 | `AND` `OR` `NOT` | `&&`, `\|\|`, `!` | `NOT` binds tightest, then `AND`, then `OR`. Parentheses group |
 
-Compare with the unquoted word `null` to test whether a variable is unset or empty. Strings take double or single quotes; `\"` inside a string is a literal quote. All matching runs in time linear in the request path for a given pattern.
+Compare with the unquoted word `null` to test whether a variable is unset or empty. Strings take double or single quotes. A backslash escapes only the quote that delimits the string (`\"` in `"..."`, `\'` in `'...'`); every other backslash is kept, so regular expression escapes such as `\d`, `\.`, `\s` and `\\` reach the pattern unchanged. Whitespace inside a string is kept exactly. Flow conditions use the same rules (see [Condition Translation](dev/transpiler.md#condition-translation-internalcondition)). All matching runs in time linear in the request path for a given pattern.
 
 | Variable | Value |
 |---|---|
@@ -196,7 +196,7 @@ when request.verb = "POST" AND proxy.pathsuffix = "/graphql" {
 }
 ```
 
-The condition is the arguments to `when`. The transpiler writes it as one quoted token, which is taken as the whole condition. In a hand-written `when`, quoted arguments stay string literals.
+The condition is the arguments to `when`. The transpiler writes it as one quoted token, which is taken as the whole condition. It collapses whitespace and strips one pair of wrapping parentheses outside string literals only, so each literal reaches `when` exactly as the bundle wrote it. In a hand-written `when`, quoted arguments stay string literals.
 
 ---
 
