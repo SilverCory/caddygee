@@ -142,7 +142,7 @@ Extend the `service_callout` emit case to include `audience` when set.
 
 ### `modules/apigeecompat/conditional.go`
 
-Add `"verify_google_idtoken"` to the inner handler switch in the `when` block parser. Follow the same pattern as `verify_api_key`.
+No change needed: `when` parses every inner handler with its own directive's parser.
 
 ---
 
@@ -191,9 +191,8 @@ route /api/* {
 2. `modules/apigeecompat/verify_google_idtoken_test.go` — unit tests with injected validate func
 3. `modules/apigeecompat/service_callout.go` — add `Audience` + token source
 4. `modules/apigeecompat/service_callout_test.go` — add audience test with injected token source
-5. `modules/apigeecompat/conditional.go` — add `verify_google_idtoken` to inner handler switch (`assign_message` already done)
-6. `internal/transpiler/mapper.go` — add `verifyGoogleIDTokenConfig`, extend `serviceCalloutConfig`; `Options.AdminAddress` already exists — do not re-add
-7. `internal/transpiler/emitter_caddyfile.go` — emit both types; pass `opts.AdminAddress` to `cloudRunGlobalBlock(adminAddr, trustedProxies)` (signature changed in c690a5a)
+5. `internal/transpiler/mapper.go` — add `verifyGoogleIDTokenConfig`, extend `serviceCalloutConfig`; `Options.AdminAddress` already exists — do not re-add
+6. `internal/transpiler/emitter_caddyfile.go` — emit both types; pass `opts.AdminAddress` to `cloudRunGlobalBlock(adminAddr, trustedProxies)` (signature changed in c690a5a)
 
 Steps 1–4 can be tested independently of 5–7. New integration tests go in `integration/mesh_test.go` using the existing harness.
 
