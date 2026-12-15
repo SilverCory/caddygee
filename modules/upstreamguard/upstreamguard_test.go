@@ -370,3 +370,43 @@ func TestTransportWithoutBindingSendsNoToken(t *testing.T) {
 		t.Errorf("upstream saw Authorization %q without a binding", got)
 	}
 }
+
+func TestTransportServerlessHeaderPassesClientAuthorizationThrough(t *testing.T) {
+	var auth, serverless atomic.Value
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth.Store(r.Header.Get("Authorization"))
+		serverless.Store(strings.Join(r.Header.Values("X-Serverless-Authorization"), ","))
+	}))
+	t.Cleanup(srv.Close)
+	_, port, _ := net.SplitHostPort(srv.Listener.Addr().String())
+	fakeDNS(t, [4]byte{127, 0, 0, 1})
+	t.Setenv(dialguard.TestAllowLoopbackEnv, "1")
+	ca := base64.StdEncoding.EncodeToString(srv.Certificate().Raw)
+	gt, err := provision(t, `{"tls":{"root_ca_pool":["`+ca+`"]}}`)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	b, _ := idtokenbind.New("https://example.com", oauth2.StaticTokenSource(&oauth2.Token{AccessToken: "minted-gateway-token"}), false)
+	b, err = b.WithHeader("X-Serverless-Authorization")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req, _ := http.NewRequestWithContext(idtokenbind.WithBinding(context.Background(), b), http.MethodGet, "https://example.com:"+port+"/", nil)
+	req.Header.Set("Authorization", "Bearer user-token")
+	req.Header.Set("X-Serverless-Authorization", "Bearer spoofed")
+	resp, err := gt.RoundTrip(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if got := auth.Load(); got != "Bearer user-token" {
+		t.Errorf("upstream Authorization = %v, want the client's token", got)
+	}
+	if got := serverless.Load(); got != "Bearer minted-gateway-token" {
+		t.Errorf("upstream X-Serverless-Authorization = %v, want only the gateway token", got)
+	}
+	if got := req.Header.Get("X-Serverless-Authorization"); got != "Bearer spoofed" {
+		t.Errorf("the caller's request was changed: %q", got)
+	}
+}

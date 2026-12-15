@@ -61,11 +61,13 @@ type HTTPTargetConnection struct {
 
 // Authentication holds outbound auth config for a TargetEndpoint.
 type Authentication struct {
+	// HeaderName is the header the token is sent in; empty means Authorization.
+	HeaderName    string         `xml:"HeaderName"`
 	GoogleIDToken *GoogleIDToken `xml:"GoogleIDToken"`
 }
 
 // GoogleIDToken requests a Google OIDC ID Token for the given audience,
-// injected as the Authorization header on outbound requests.
+// sent in the Authentication's header on outbound requests.
 type GoogleIDToken struct {
 	Audience string `xml:"Audience"`
 }

@@ -121,10 +121,11 @@ type ReverseProxyHandler struct {
 func (ReverseProxyHandler) handlerTag()      {}
 func (ReverseProxyHandler) ModuleID() string { return "http.handlers.reverse_proxy" }
 
-// GoogleAuthHandler fetches a Google OIDC ID Token for Audience and injects
-// it as Authorization: Bearer before the upstream call.
+// GoogleAuthHandler fetches a Google OIDC ID Token for Audience and sends it
+// as a Bearer token in Header (Authorization when empty) to the upstream.
 type GoogleAuthHandler struct {
 	Audience string
+	Header   string
 }
 
 func (GoogleAuthHandler) handlerTag()      {}
@@ -424,7 +425,7 @@ func targetFlowCondition(f apigee.Flow) (string, error) {
 
 func upstreamHandlers(t conditionalTarget) []Handler {
 	if t.Audience != "" {
-		return []Handler{GoogleAuthHandler{Audience: t.Audience}, ReverseProxyHandler{Upstream: t.URL}}
+		return []Handler{GoogleAuthHandler{Audience: t.Audience, Header: t.AuthHeader}, ReverseProxyHandler{Upstream: t.URL}}
 	}
 	return []Handler{ReverseProxyHandler{Upstream: t.URL}}
 }
@@ -531,7 +532,9 @@ type conditionalTarget struct {
 	NoRoute  bool
 	URL      string
 	Audience string
-	Endpoint apigee.TargetEndpoint
+	// AuthHeader is the target's <Authentication><HeaderName>.
+	AuthHeader string
+	Endpoint   apigee.TargetEndpoint
 }
 
 func mapFlow(flow apigee.Flow, mc *mapCtx, base string) (*Route, error) {
@@ -1124,6 +1127,7 @@ func resolveTargetForEndpoint(ep apigee.ProxyEndpoint, bundle *apigee.Bundle) ([
 		if te.HTTPTargetConnection.Authentication != nil &&
 			te.HTTPTargetConnection.Authentication.GoogleIDToken != nil {
 			t.Audience = te.HTTPTargetConnection.Authentication.GoogleIDToken.Audience
+			t.AuthHeader = te.HTTPTargetConnection.Authentication.HeaderName
 		}
 		return t
 	}

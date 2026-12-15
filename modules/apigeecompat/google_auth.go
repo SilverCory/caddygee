@@ -26,7 +26,7 @@ func init() {
 // GoogleAuth is the google_auth Caddy module, Apigee's
 // <Authentication><GoogleIDToken> target config. It records the audience on
 // the request; the guarded reverse_proxy transport (upstreamguard) adds
-// "Authorization: Bearer <token>" when it sends the request, and only to the
+// "Bearer <token>" in Header when it sends the request, and only to the
 // audience's own host over verified HTTPS. The token never appears on the
 // request handlers see, so placeholders, later routes and copied headers
 // can't read it.
@@ -38,6 +38,11 @@ type GoogleAuth struct {
 	// Audience is the target URL audience for the ID token (typically the
 	// Cloud Run service URL, e.g. "https://my-service-abc123-nw.a.run.app").
 	Audience string `json:"audience"`
+
+	// Header is the header the token is sent in: Authorization (the default)
+	// or X-Serverless-Authorization, which leaves the client's Authorization
+	// for the backend to read.
+	Header string `json:"header,omitempty"`
 
 	tokenSource oauth2.TokenSource
 	binding     *idtokenbind.Binding
@@ -64,6 +69,9 @@ func (g *GoogleAuth) Provision(ctx caddy.Context) error {
 	g.tokenSource = &lazyTokenSource{audience: g.Audience, create: newIDTokenSource}
 	b, err := idtokenbind.New(g.Audience, g.tokenSource, false)
 	if err != nil {
+		return fmt.Errorf("google_auth: %w", err)
+	}
+	if b, err = b.WithHeader(g.Header); err != nil {
 		return fmt.Errorf("google_auth: %w", err)
 	}
 	g.binding = b
@@ -128,6 +136,17 @@ func parseGoogleAuthCaddyfile(h httpcaddyfile.Helper) (caddyhttp.MiddlewareHandl
 					return nil, h.ArgErr()
 				}
 				g.Audience = h.Val()
+			case "header":
+				if !h.NextArg() {
+					return nil, h.ArgErr()
+				}
+				name, err := idtokenbind.AuthHeader(h.Val())
+				if err != nil {
+					return nil, h.Err(err.Error())
+				}
+				g.Header = name
+			default:
+				return nil, h.Errf("google_auth: unknown setting %q", h.Val())
 			}
 		}
 	}

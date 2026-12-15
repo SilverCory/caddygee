@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+
+	"caddygee/internal/idtokenbind"
 )
 
 // caddyJSONServer is the Caddy JSON schema for a single HTTP server.
@@ -101,10 +103,15 @@ func handlerToJSON(h Handler) (json.RawMessage, error) {
 		return json.MarshalIndent(m, "", "  ")
 
 	case GoogleAuthHandler:
-		return json.Marshal(map[string]any{
-			"handler":  "google_auth",
-			"audience": v.Audience,
-		})
+		header, err := idtokenbind.AuthHeader(v.Header)
+		if err != nil {
+			return nil, fmt.Errorf("target Authentication HeaderName: %w", err)
+		}
+		m := map[string]any{"handler": "google_auth", "audience": v.Audience}
+		if header != idtokenbind.HeaderAuthorization {
+			m["header"] = header
+		}
+		return json.Marshal(m)
 
 	case RewriteHandler:
 		if v.StripPathPrefix == "" {

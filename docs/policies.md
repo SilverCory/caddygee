@@ -261,13 +261,39 @@ raise_fault {
 **Apigee equivalent:** `<Authentication><GoogleIDToken>` on a TargetEndpoint
 
 Has the gateway send a Google OIDC ID token for the configured audience, minted with
-Application Default Credentials, as `Authorization: Bearer <token>` to the upstream.
+Application Default Credentials, as `Bearer <token>` in `Authorization` (or the
+configured `header`) to the upstream.
 Required before `reverse_proxy` when targeting private Cloud Run services.
 
 ```caddyfile
 google_auth https://my-service-abc123-nw.a.run.app
 reverse_proxy https://my-service-abc123-nw.a.run.app
 ```
+
+To keep the client's `Authorization` header for the backend, send the token in
+`X-Serverless-Authorization` instead. Cloud Run checks the caller's identity in that
+header when it is present, and passes `Authorization` (an end user's token, say)
+through unchecked:
+
+```caddyfile
+google_auth https://my-service-abc123-nw.a.run.app {
+    header X-Serverless-Authorization
+}
+reverse_proxy https://my-service-abc123-nw.a.run.app
+```
+
+| Setting | Values | Default |
+|---|---|---|
+| `header` | `Authorization` or `X-Serverless-Authorization` | `Authorization` |
+
+The converter sets `header` from the target's `<Authentication><HeaderName>`. Other
+header names are refused, since a backend might log or forward them. The gateway
+always drops an `X-Serverless-Authorization` header the client sent, so Cloud Run
+checks the gateway's token and not one the client chose.
+
+Gateways up to 0.9.1 ignore `<HeaderName>` and always send the token in
+`Authorization`, which replaces the client's. Rebuild proxies whose targets set
+`<HeaderName>` after upgrading.
 
 `google_auth` doesn't put the token on the request. It records the audience, and the
 gateway's `reverse_proxy` transport adds the header when it sends the request. Handlers

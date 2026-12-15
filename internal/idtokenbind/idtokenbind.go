@@ -55,9 +55,31 @@ func AudienceHost(audience string) (string, error) {
 	return h, nil
 }
 
+// Headers a token can be sent in. Cloud Run checks the caller's identity in
+// X-Serverless-Authorization when it is present and passes Authorization
+// through untouched, so a backend can still read the end user's token.
+const (
+	HeaderAuthorization           = "Authorization"
+	HeaderServerlessAuthorization = "X-Serverless-Authorization"
+)
+
+// AuthHeader returns the canonical name of a header a token may be sent in,
+// with "" meaning Authorization. Any other header could reach code that logs
+// or forwards it.
+func AuthHeader(name string) (string, error) {
+	switch strings.ToLower(strings.TrimSpace(name)) {
+	case "", "authorization":
+		return HeaderAuthorization, nil
+	case "x-serverless-authorization":
+		return HeaderServerlessAuthorization, nil
+	}
+	return "", fmt.Errorf("header %q can't carry an ID token; use %s or %s", name, HeaderAuthorization, HeaderServerlessAuthorization)
+}
+
 // Binding is a token source tied to the host of the audience it mints for.
 type Binding struct {
 	host      string
+	header    string
 	source    oauth2.TokenSource
 	allowHTTP bool
 }
@@ -69,7 +91,19 @@ func New(audience string, source oauth2.TokenSource, allowHTTP bool) (*Binding, 
 	if err != nil {
 		return nil, err
 	}
-	return &Binding{host: h, source: source, allowHTTP: allowHTTP}, nil
+	return &Binding{host: h, header: HeaderAuthorization, source: source, allowHTTP: allowHTTP}, nil
+}
+
+// WithHeader returns a copy of b that sends its token in header, which
+// AuthHeader must accept.
+func (b *Binding) WithHeader(header string) (*Binding, error) {
+	h, err := AuthHeader(header)
+	if err != nil {
+		return nil, err
+	}
+	c := *b
+	c.header = h
+	return &c, nil
 }
 
 // Host is the normalised host the binding's tokens may be sent to.
@@ -103,9 +137,11 @@ type Conn struct {
 // ErrNotBound is wrapped by every refusal from Attach.
 var ErrNotBound = errors.New("ID token not sent")
 
-// Attach sets the Authorization header on req, which must be the transport's
-// own copy of the request, if it goes to the binding's host over verified
-// HTTPS. Otherwise it returns an error and leaves req unchanged.
+// Attach sets the binding's header on req, which must be the transport's own
+// copy of the request, if it goes to the binding's host over verified HTTPS.
+// Otherwise it returns an error and leaves req unchanged. A client's own
+// X-Serverless-Authorization is always dropped: Cloud Run would check it in
+// place of the gateway's token.
 func (b *Binding) Attach(req *http.Request, c Conn) error {
 	secure := req.URL.Scheme == "https" && c.TLSVerified
 	if !secure && !(b.allowHTTP && req.URL.Scheme == "http") {
@@ -126,7 +162,8 @@ func (b *Binding) Attach(req *http.Request, c Conn) error {
 	if err != nil {
 		return fmt.Errorf("fetching ID token for %s: %w", b.host, err)
 	}
-	req.Header.Set("Authorization", "Bearer "+tok.AccessToken)
+	req.Header.Del(HeaderServerlessAuthorization)
+	req.Header.Set(b.header, "Bearer "+tok.AccessToken)
 	return nil
 }
 
