@@ -11,6 +11,7 @@ import (
 	"unicode/utf8"
 
 	"caddygee/internal/condition"
+	"caddygee/internal/idtokenbind"
 )
 
 var defaultTrustedProxies = []string{"130.211.0.0/22", "35.191.0.0/16"}
@@ -633,7 +634,18 @@ func (e *cfEmitter) handler(h Handler, indent string) {
 		e.line(indent, shortName, e.first(f("name"), v.PolicyName))
 
 	case GoogleAuthHandler:
-		e.line(indent, "google_auth", e.first("target Audience", v.Audience))
+		header, err := idtokenbind.AuthHeader(v.Header)
+		if err != nil {
+			e.fail(fmt.Errorf("target Authentication HeaderName: %w", err))
+			return
+		}
+		if header == idtokenbind.HeaderAuthorization {
+			e.line(indent, "google_auth", e.first("target Audience", v.Audience))
+			return
+		}
+		e.line(indent, "google_auth", e.first("target Audience", v.Audience), "{")
+		e.line(in, "header", header)
+		e.line(indent, "}")
 
 	case RewriteHandler:
 		if v.StripPathPrefix != "" {

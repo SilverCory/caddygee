@@ -198,7 +198,7 @@ See [`docs/policies.md`](docs/policies.md) for full reference. See also [`docs/d
 | `when` | Step-level `<Condition>` | Implemented |
 | `assign_message` | `AssignMessage` | Implemented |
 | `raise_fault` | `RaiseFault` | Implemented |
-| `google_auth` | `<Authentication><GoogleIDToken>` | Implemented |
+| `google_auth` | `<Authentication><GoogleIDToken>`, with `<HeaderName>` | Implemented |
 | `verify_jwt` | `VerifyJWT` | Implemented |
 | `js_callout` | `Javascript` | Implemented |
 | `service_callout` | `ServiceCallout` | Implemented |

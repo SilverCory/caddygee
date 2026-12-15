@@ -62,8 +62,11 @@ var innerHandlerSamples = map[string]string{
 				timeout_seconds 5
 			}`,
 	"google_auth": `google_auth https://backend.example`,
-	"respond":     `respond "denied" 403`,
-	"uri":         `uri strip_prefix /orders`,
+	"google_auth header": `google_auth https://backend.example {
+					header X-Serverless-Authorization
+				}`,
+	"respond": `respond "denied" 403`,
+	"uri":     `uri strip_prefix /orders`,
 }
 
 // TestWhenInnerHandlerMatchesTopLevel checks that a handler inside a when block

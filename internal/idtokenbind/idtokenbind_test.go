@@ -242,3 +242,82 @@ func TestCloneForSendLeavesTheOriginalUntouched(t *testing.T) {
 		t.Error("the token leaked into the caller's request headers")
 	}
 }
+
+func TestAuthHeaderAllowsOnlyTheTwoAuthHeaders(t *testing.T) {
+	ok := map[string]string{
+		"":                             HeaderAuthorization,
+		"authorization":                HeaderAuthorization,
+		"Authorization":                HeaderAuthorization,
+		"x-serverless-authorization":   HeaderServerlessAuthorization,
+		" X-Serverless-Authorization ": HeaderServerlessAuthorization,
+	}
+	for in, want := range ok {
+		if got, err := AuthHeader(in); err != nil || got != want {
+			t.Errorf("AuthHeader(%q) = %q, %v; want %q", in, got, err, want)
+		}
+	}
+	for _, in := range []string{"X-Forwarded-Authorization", "Cookie", "X-Debug", "Authorization2"} {
+		if _, err := AuthHeader(in); err == nil {
+			t.Errorf("AuthHeader(%q) accepted a header that could leak the token", in)
+		}
+	}
+}
+
+func TestAttachServerlessHeaderLeavesTheClientAuthorization(t *testing.T) {
+	b, _ := New("https://svc.example.com", staticSource(), false)
+	sb, err := b.WithHeader("X-Serverless-Authorization")
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "https://svc.example.com/x", nil)
+	req.Header.Set("Authorization", "Bearer user-token")
+	req.Header.Set("X-Serverless-Authorization", "Bearer client-supplied")
+	if err := sb.Attach(req, Conn{TLSVerified: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := req.Header.Get("Authorization"); got != "Bearer user-token" {
+		t.Errorf("Authorization = %q, want the client's token untouched", got)
+	}
+	if got := req.Header.Values("X-Serverless-Authorization"); len(got) != 1 || got[0] != "Bearer "+testToken {
+		t.Errorf("X-Serverless-Authorization = %q, want only the gateway token", got)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "https://other.example.com/x", nil)
+	req.Header.Set("X-Serverless-Authorization", "Bearer client-supplied")
+	if err := sb.Attach(req, Conn{TLSVerified: true}); err == nil {
+		t.Error("token attached for another host")
+	}
+	if got := req.Header.Get("X-Serverless-Authorization"); got != "Bearer client-supplied" {
+		t.Errorf("a refused Attach changed the request: %q", got)
+	}
+}
+
+func TestAttachDefaultHeaderDropsClientServerlessHeader(t *testing.T) {
+	b, _ := New("https://svc.example.com", staticSource(), false)
+	req := httptest.NewRequest(http.MethodGet, "https://svc.example.com/x", nil)
+	req.Header.Set("X-Serverless-Authorization", "Bearer client-supplied")
+	if err := b.Attach(req, Conn{TLSVerified: true}); err != nil {
+		t.Fatal(err)
+	}
+	if got := req.Header.Get("X-Serverless-Authorization"); got != "" {
+		t.Errorf("client X-Serverless-Authorization %q reached the upstream; Cloud Run would check it instead of the gateway token", got)
+	}
+	if got := req.Header.Get("Authorization"); got != "Bearer "+testToken {
+		t.Errorf("Authorization = %q, want the gateway token", got)
+	}
+}
+
+func TestWithHeaderRefusesOtherHeadersAndCopies(t *testing.T) {
+	b, _ := New("https://svc.example.com", staticSource(), false)
+	if _, err := b.WithHeader("X-Debug"); err == nil {
+		t.Error("WithHeader accepted X-Debug")
+	}
+	if _, err := b.WithHeader("X-Serverless-Authorization"); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodGet, "https://svc.example.com/x", nil)
+	req.Header.Del("Authorization")
+	if err := b.Attach(req, Conn{TLSVerified: true}); err != nil || req.Header.Get("Authorization") == "" {
+		t.Errorf("WithHeader changed the original binding: %v, %v", err, req.Header)
+	}
+}
