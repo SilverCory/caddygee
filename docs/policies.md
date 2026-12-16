@@ -209,10 +209,24 @@ The condition is the arguments to `when`. The transpiler writes it as one quoted
 **Tests:** `assign_message_test.go`
 
 Manipulates request or response headers and body. Header and body values
-support `{flowvar.X}` and bare `{X}` substitution against the current flow
-state. Substitution is a single pass: a substituted value is inserted literally
-and never expanded again, so client data copied into a flow variable can't name
-another variable.
+support `{flowvar.X}` and bare `{X}` substitution. Substitution is a single
+pass: a substituted value is inserted literally and never expanded again, so
+client data copied into a header or flow variable can't name another variable.
+
+| Placeholder | Resolves to | When unset |
+|---|---|---|
+| `request.*` variables listed under [`when`](#when), such as `{request.header.authorization}` | The value from the incoming request | Empty, as in Apigee |
+| `client.ip`, `proxy.pathsuffix`, `proxy.basepath` | As in `when` | Empty |
+| Any other name | The flow variable | Left as written |
+
+To pass a caller's token on under another name before `google_auth` replaces
+`Authorization`:
+
+```caddyfile
+assign_message {
+    add_header x-user-token "{request.header.authorization}"
+}
+```
 
 ```caddyfile
 assign_message {
