@@ -78,40 +78,40 @@ func (a AssignMessage) ServeHTTP(w http.ResponseWriter, r *http.Request, next ca
 	if err := next.ServeHTTP(rec, r); err != nil {
 		return err
 	}
-	a.applyToResponse(rec, fs)
+	a.applyToResponse(rec, r, fs)
 	return rec.flush()
 }
 
 func (a AssignMessage) applyToRequest(r *http.Request, fs *FlowState) {
 	for name, val := range a.SetHeaders {
-		r.Header.Set(name, resolveValue(val, fs))
+		r.Header.Set(name, resolveValue(val, r, fs))
 	}
 	for name, val := range a.AddHeaders {
-		r.Header.Add(name, resolveValue(val, fs))
+		r.Header.Add(name, resolveValue(val, r, fs))
 	}
 	for _, name := range a.RemoveHeaders {
 		r.Header.Del(name)
 	}
 	if a.SetBody != "" {
-		body := resolveValue(a.SetBody, fs)
+		body := resolveValue(a.SetBody, r, fs)
 		r.Body = io.NopCloser(strings.NewReader(body))
 		r.ContentLength = int64(len(body))
 	}
 }
 
-func (a AssignMessage) applyToResponse(rec *responseRecorder, fs *FlowState) {
+func (a AssignMessage) applyToResponse(rec *responseRecorder, r *http.Request, fs *FlowState) {
 	for name, val := range a.SetHeaders {
-		rec.Header().Set(name, resolveValue(val, fs))
+		rec.Header().Set(name, resolveValue(val, r, fs))
 	}
 	for name, val := range a.AddHeaders {
-		rec.Header().Add(name, resolveValue(val, fs))
+		rec.Header().Add(name, resolveValue(val, r, fs))
 	}
 	for _, name := range a.RemoveHeaders {
 		rec.Header().Del(name)
 	}
 	if a.SetBody != "" {
 		rec.body.Reset()
-		rec.body.WriteString(resolveValue(a.SetBody, fs))
+		rec.body.WriteString(resolveValue(a.SetBody, r, fs))
 	}
 }
 
@@ -122,17 +122,36 @@ var placeholderPattern = regexp.MustCompile(`\{(?:flowvar\.)?([a-zA-Z][^}]*)\}`)
 // resolveValue substitutes placeholders in a single pass. ReplaceAllStringFunc
 // never rescans its own output, so a substituted value (often client data) is
 // inserted literally and can't name another flow variable. Safe when fs is nil.
-func resolveValue(s string, fs *FlowState) string {
-	if fs == nil || !strings.Contains(s, "{") {
+// Request variables such as request.header.X always resolve, to "" when absent,
+// as in Apigee; an unknown flow variable is left as written.
+func resolveValue(s string, r *http.Request, fs *FlowState) string {
+	if !strings.Contains(s, "{") {
 		return s
 	}
 	return placeholderPattern.ReplaceAllStringFunc(s, func(match string) string {
 		key := placeholderPattern.FindStringSubmatch(match)[1]
+		if isRequestVar(key) {
+			return resolveVar(key, r, fs)
+		}
+		if fs == nil {
+			return match
+		}
 		if val := fs.GetString(key); val != "" {
 			return val
 		}
 		return match
 	})
+}
+
+// isRequestVar reports whether name is a variable resolveVar reads from the
+// request rather than from flow state.
+func isRequestVar(name string) bool {
+	lower := strings.ToLower(name)
+	switch lower {
+	case "client.ip", "proxy.pathsuffix", "proxy.basepath":
+		return true
+	}
+	return strings.HasPrefix(lower, "request.")
 }
 
 // responseRecorder buffers a response so the assign_message module can mutate it.
